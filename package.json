@@ -8,6 +8,8 @@
   "scripts": {
     "backend": "node backend/server.mjs",
     "test:backend": "node --test backend/*.test.mjs",
-    "test": "npm run test:backend && npm --prefix mobile run check"
+    "test": "npm run test:backend && npm run test:economy && npm --prefix mobile run check",
+    "sim:economy": "node --experimental-strip-types tools/economy/cli.mjs",
+    "test:economy": "node --experimental-strip-types --test tools/economy/*.test.mjs"
   }
 }
