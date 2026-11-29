@@ -33,6 +33,23 @@ export function networkMarketAvailable() {
 const sessionKey = "wayfarer.mobile.server-market.session.v1";
 const pendingKey = "wayfarer.mobile.server-market.pending.v1";
 
+function decodePendingOrder(raw: string): Order | undefined {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const order = parsed as Record<string, unknown>;
+    const { id, version, kind, portId } = order;
+    if (typeof id !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)
+      || typeof version !== "number" || !Number.isSafeInteger(version) || version < 0) return undefined;
+    if (kind === "reset") return Object.keys(order).length === 3 ? parsed as Order : undefined;
+    if (typeof portId !== "string" || !/^county:\d{5}$/.test(portId)) return undefined;
+    if (kind === "arrive" || kind === "trade" || kind === "upgrade" || kind === "contact") return parsed as Order;
+  } catch {
+    // Invalid local records cannot be reconciled against the server's journal.
+  }
+  return undefined;
+}
+
 class MarketError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
@@ -82,13 +99,22 @@ export function useServerMarket(active: boolean) {
     setStatus("");
     try {
       let token = await AsyncStorage.getItem(sessionKey);
-      if (!token) {
+      if (!token || !/^[a-f0-9]{64}$/.test(token)) {
+        // A queued order belongs to its original session, never a replacement.
+        await AsyncStorage.removeItem(pendingKey);
+        setPending(undefined);
+        latest.current = undefined;
+        setSnapshot(undefined);
         const bytes = await Crypto.getRandomBytesAsync(32);
         token = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
         await AsyncStorage.setItem(sessionKey, token);
       }
       const encoded = await AsyncStorage.getItem(pendingKey);
-      let saved = encoded ? JSON.parse(encoded) as Order : undefined;
+      let saved = encoded === null ? undefined : decodePendingOrder(encoded);
+      if (encoded !== null && !saved) {
+        await AsyncStorage.removeItem(pendingKey);
+        setPending(undefined);
+      }
       let current = latest.current;
       if (!current || saved || !command) {
         const fresh = await request(token, undefined, saved?.id);
@@ -127,7 +153,7 @@ export function useServerMarket(active: boolean) {
           if (error instanceof MarketError && error.status < 500) {
             const fresh = await request(token!, undefined, order.id);
             publish(fresh);
-            if (fresh.applied || fresh.version > order.version || error.status === 422) {
+            if (fresh.applied || fresh.version > order.version || error.status === 400 || error.status === 422) {
               await AsyncStorage.removeItem(pendingKey);
               setPending(undefined);
             }

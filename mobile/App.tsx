@@ -360,6 +360,8 @@ function Wayfarer() {
   const [stationPanel, setStationPanel] = useState<"contracts" | "trade">("contracts");
   const [booting, setBooting] = useState(true);
   const [saveReady, setSaveReady] = useState(false);
+  const [restoreFailed, setRestoreFailed] = useState(false);
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
   const [liveRequested, setLiveRequested] = useState(false);
   const [liveStartAttempt, setLiveStartAttempt] = useState(0);
   const live = usePortArrival(mode === "live" && liveRequested, liveStartAttempt);
@@ -474,18 +476,15 @@ function Wayfarer() {
         setCampaigns({ live: nextLive, training: nextTraining });
         setTrainingPosition(nextTraining.origin);
         setCoordinator(createDockingCoordinator({ id: nextTraining.ports[0].id, coords: nextTraining.origin }));
+        setSaveReady(true);
+        setBooting(false);
       } catch {
-        if (!cancelled) setNotice("LOCAL SAVE UNAVAILABLE");
-      } finally {
-        if (!cancelled) {
-          setSaveReady(true);
-          setBooting(false);
-        }
+        if (!cancelled) setRestoreFailed(true);
       }
     }
     void restore();
     return () => { cancelled = true; };
-  }, [initialCampaigns]);
+  }, [initialCampaigns, restoreAttempt]);
 
   const walkPortId = live.eligible ? livePort?.id : undefined;
   useEffect(() => {
@@ -709,8 +708,20 @@ function Wayfarer() {
         <View style={styles.bootMark}><Text style={styles.bootMarkText}>W</Text></View>
         <Text style={styles.bootTitle}>WAYFARER</Text>
         <Text style={styles.bootSubtitle}>TRADE THE COAST · FIND YOUR PORT</Text>
-        <ActivityIndicator color={COLORS.accent} size="small" style={styles.bootSpinner} />
-        <Text style={styles.bootStatus}>{locationStatus}</Text>
+        {restoreFailed ? (
+          <>
+            <Text style={styles.bootStatus} accessibilityLiveRegion="polite">LOCAL SAVE UNAVAILABLE</Text>
+            <Button label="Retry local save" onPress={() => {
+              setRestoreFailed(false);
+              setRestoreAttempt((attempt) => attempt + 1);
+            }} />
+          </>
+        ) : (
+          <>
+            <ActivityIndicator color={COLORS.accent} size="small" style={styles.bootSpinner} />
+            <Text style={styles.bootStatus}>{locationStatus}</Text>
+          </>
+        )}
       </SafeAreaView>
     );
   }

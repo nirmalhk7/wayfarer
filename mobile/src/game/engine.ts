@@ -249,8 +249,9 @@ export function distanceMeters(a: Coordinates, b: Coordinates): number {
   const longitudeDelta = radians(b.longitude - a.longitude);
   const startLatitude = radians(a.latitude);
   const endLatitude = radians(b.latitude);
-  const haversine = Math.sin(latitudeDelta / 2) ** 2
-    + Math.cos(startLatitude) * Math.cos(endLatitude) * Math.sin(longitudeDelta / 2) ** 2;
+  // Rounding can put antipodal points slightly above the domain of the square root.
+  const haversine = Math.min(1, Math.sin(latitudeDelta / 2) ** 2
+    + Math.cos(startLatitude) * Math.cos(endLatitude) * Math.sin(longitudeDelta / 2) ** 2);
   return 2 * EARTH_RADIUS_METERS * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
 }
 

@@ -105,6 +105,59 @@ async function campaign(mode: "live" | "training") {
     : decodeGameState(await AsyncStorage.getItem(storageKeyForMode("training")), "training");
 }
 
+test("a transient storage read error cannot replace an existing Training save", async () => {
+  const old = createGame({ origin: { latitude: 39.7, longitude: -104.9 }, seed: "saved-before-read-error" });
+  old.player.credits = 732;
+  const key = storageKeyForMode("training");
+  const encoded = encodeGameState(old);
+  await AsyncStorage.setItem(key, encoded);
+  jest.mocked(AsyncStorage.getItem).mockRejectedValueOnce(new Error("Storage temporarily unavailable"));
+
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  await render(<RegisteredApp />);
+  await screen.findByText("LOCAL SAVE UNAVAILABLE");
+  expect(await AsyncStorage.getItem(key)).toBe(encoded);
+  await press("Retry local save");
+  await screen.findByText("732 CR");
+});
+
+test.each([
+  { reason: "malformed JSON", raw: "{", token: "a".repeat(64) },
+  { reason: "invalid order ID", raw: JSON.stringify({ kind: "reset", id: "bad-id", version: 0 }), token: "a".repeat(64) },
+  { reason: "missing session", raw: JSON.stringify({ kind: "reset", id: "123e4567-e89b-42d3-a456-426614174000", version: 7 }), token: null },
+])(
+  "the registered app can reconnect after $reason",
+  async ({ raw, token }) => {
+    const original = process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL;
+    process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL = "https://wayfarer.example.test";
+    const pendingKey = "wayfarer.mobile.server-market.pending.v1";
+    if (token) await AsyncStorage.setItem("wayfarer.mobile.server-market.session.v1", token);
+    await AsyncStorage.setItem(pendingKey, raw);
+    const snapshot = { version: 3, player: { credits: 721, cargoCapacity: 8, cargo: {}, hull: 3, maxHull: 3 },
+      markets: [], pendingLiveEncounter: null, lastTrade: null };
+    const request = jest.spyOn(globalThis, "fetch").mockImplementation(async (_input, options) => {
+      const headers = options?.headers as Record<string, string>;
+      if (token) expect(headers.Authorization).toBe("Bearer " + token);
+      else expect(headers.Authorization).toMatch(/^Bearer [a-f0-9]{64}$/);
+      expect(headers["X-Wayfarer-Command"]).toBeUndefined();
+      expect(options?.method).toBe("GET");
+      return { ok: true, json: async () => snapshot } as Response;
+    });
+    try {
+      const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+      await render(<RegisteredApp />);
+      await screen.findByRole("switch", { name: "Training simulator" });
+      await fireEvent(screen.getByRole("switch", { name: "Training simulator" }), "valueChange", false);
+      await screen.findByText("721 CR");
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(await AsyncStorage.getItem(pendingKey)).toBeNull();
+    } finally {
+      if (original === undefined) delete process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL;
+      else process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL = original;
+    }
+  },
+);
+
 test("Expo startup replaces old Training coordinates and keeps progress", async () => {
   const old = createGame({
     origin: { latitude: 10.123456, longitude: 20.654321 },
