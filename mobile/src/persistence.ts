@@ -315,8 +315,10 @@ function readGameState(value: unknown): GameState | null {
   ) {
     return null;
   }
-  if (revealedMarketIds.some((id) => !discoveredPortIds.includes(id))) return null;
-  if (county && (discoveredPortIds.length !== ports.length || revealedMarketIds.length !== ports.length)) return null;
+  if (county) {
+    // Both arrays already contain unique, known IDs. Full coverage implies equality.
+    if (discoveredPortIds.length !== ports.length || revealedMarketIds.length !== ports.length) return null;
+  } else if (revealedMarketIds.some((id) => !discoveredPortIds.includes(id))) return null;
   if (mapId === SUBDIVISION_MAP_ID || county) {
     // Authorization comes exclusively from a fresh fix, so it never survives a save.
     if (dockedPortId !== null || encounter !== null || dockSequence !== 0 || value.delivery !== undefined) return null;

@@ -65,18 +65,33 @@ export function ringLocation(ring: Point[], position: Coordinates, safeDistance:
   // Conservative local metres/degree for this Northern California pilot.
   const scaleX = 110_000 * Math.cos((position.latitude + 0.1) * Math.PI / 180);
   const scaleY = 110_000;
+  const { latitude, longitude } = position;
+  const distance2 = safeDistance ** 2;
+  // Expand the query box slightly so rounding cannot hide an exact edge hit.
+  const width = Math.abs(safeDistance / scaleX) + 1e-12;
+  const height = Math.abs(safeDistance / scaleY) + 1e-12;
+  const west = longitude - width;
+  const east = longitude + width;
+  const south = latitude - height;
+  const north = latitude + height;
   let inside = false;
   for (let index = 1; index < ring.length; index++) {
     const [ax, ay] = ring[index - 1];
     const [bx, by] = ring[index];
-    const x = (ax - position.longitude) * scaleX;
-    const y = (ay - position.latitude) * scaleY;
+    const crosses = (ay > latitude) !== (by > latitude);
+    const near = !((ay < south && by < south) || (ay > north && by > north)
+      || (ax < west && bx < west) || (ax > east && bx > east));
+    if (!crosses && !near) continue;
+    const x = (ax - longitude) * scaleX;
+    const y = (ay - latitude) * scaleY;
     const dx = (bx - ax) * scaleX;
     const dy = (by - ay) * scaleY;
-    const length2 = dx * dx + dy * dy;
-    const t = length2 ? Math.max(0, Math.min(1, -(x * dx + y * dy) / length2)) : 0;
-    if ((x + t * dx) ** 2 + (y + t * dy) ** 2 <= safeDistance ** 2) return "border";
-    if ((ay > position.latitude) !== (by > position.latitude) && x - dx * y / dy > 0) inside = !inside;
+    if (near) {
+      const length2 = dx * dx + dy * dy;
+      const t = length2 ? Math.max(0, Math.min(1, -(x * dx + y * dy) / length2)) : 0;
+      if ((x + t * dx) ** 2 + (y + t * dy) ** 2 <= distance2) return "border";
+    }
+    if (crosses && x - dx * y / dy > 0) inside = !inside;
   }
   return inside ? "inside" : "outside";
 }
