@@ -81,26 +81,40 @@ export function ringLocation(ring: Point[], position: Coordinates, safeDistance:
   return inside ? "inside" : "outside";
 }
 
-export function locateSubdivision(position: Coordinates, safetyRadius = BORDER_MARGIN_M) {
-  let match: SubdivisionPort | null = null;
+/** Returns undefined for the uncertainty band, null outside, or the matching port. */
+export function matchBoundaryPort<T>(
+  ports: readonly T[],
+  position: Coordinates,
+  radius: number,
+  padding: number,
+  boundsFor: (port: T) => readonly number[],
+  polygonsFor: (port: T) => Point[][][],
+): T | null | undefined {
   const { longitude, latitude } = position;
-  // Farther than the largest permitted uncertainty circle on every axis.
-  const padding = safetyRadius / 70_000;
-  for (const port of PILOT_PORTS) {
-    const [west, south, east, north] = port.bounds;
+  let match: T | null = null;
+  for (const port of ports) {
+    const [west, south, east, north] = boundsFor(port);
     if (longitude < west - padding || longitude > east + padding || latitude < south - padding || latitude > north + padding) continue;
-    for (const [outer, ...holes] of subdivisionGeometry(port.geoid)) {
-      const shell = ringLocation(outer, position, safetyRadius);
-      if (shell === "border") return { kind: "border" } as const;
+    for (const [outer, ...holes] of polygonsFor(port)) {
+      const shell = ringLocation(outer, position, radius);
+      if (shell === "border") return undefined;
       if (shell !== "inside") continue;
-      const interiors = holes.map((ring) => ringLocation(ring, position, safetyRadius));
-      if (interiors.includes("border")) return { kind: "border" } as const;
+      const interiors = holes.map((ring) => ringLocation(ring, position, radius));
+      if (interiors.includes("border")) return undefined;
       if (interiors.includes("inside")) continue;
-      if (match && match.geoid !== port.geoid) return { kind: "border" } as const;
+      if (match && match !== port) return undefined;
       match = port;
     }
   }
-  return match ? { kind: "inside", port: match } as const : { kind: "outside" } as const;
+  return match;
+}
+
+export function locateSubdivision(position: Coordinates, safetyRadius = BORDER_MARGIN_M) {
+  // Farther than the largest permitted uncertainty circle on every axis.
+  const port = matchBoundaryPort(PILOT_PORTS, position, safetyRadius, safetyRadius / 70_000,
+    (item) => item.bounds, (item) => subdivisionGeometry(item.geoid));
+  if (port === undefined) return { kind: "border" } as const;
+  return port ? { kind: "inside", port } as const : { kind: "outside" } as const;
 }
 
 export type Observation = Coordinates & { timestamp: number; accuracy: number | null; mocked?: boolean };
