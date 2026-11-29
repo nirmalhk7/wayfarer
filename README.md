@@ -13,3 +13,5 @@ npm --prefix mobile run android
 ```
 
 The main-branch preview workflow compiles and verifies the full offline atlas before publishing the APK. See the [atlas build, local replay and hosting guide](docs/pilot-quickstart.md) and [Android build instructions](mobile/README.md).
+
+Run `npm run sim:economy` for an offline comparison of fictional trading economies across county ports. See the [economy simulator guide](docs/economy-simulator.md) for replay commands, route diagnostics, and model assumptions.
