@@ -1,6 +1,6 @@
 import { compassDirection, nearestBoundaryPoint, type CompassDirection } from "../game/compass";
 import type { Coordinates } from "../game/engine";
-import { ringLocation } from "../territories/subdivisions";
+import { matchBoundaryPort } from "../territories/subdivisions";
 
 export const ATLAS_REVISION = "county2026-v1";
 export const MAX_TILE_BYTES = 12_000_000;
@@ -94,23 +94,10 @@ export function resolvePort(tile: AtlasTile, position: Coordinates, radius: numb
   if (tileKey(point) !== (tile.limits[0] + HALO) + "_" + (tile.limits[1] + HALO)) {
     return { kind: "outside" } as const;
   }
-  const padding = radius / 30_000;
-  let match: AtlasPort | undefined;
-  for (const { port, limits: [west, south, east, north], polygons } of tile.ports) {
-    if (longitude < west - padding || longitude > east + padding
-      || latitude < south - padding || latitude > north + padding) continue;
-    for (const [outer, ...holes] of polygons) {
-      const shell = ringLocation(outer, point, radius);
-      if (shell === "border") return { kind: "border" } as const;
-      if (shell !== "inside") continue;
-      const inner = holes.map((ring) => ringLocation(ring, point, radius));
-      if (inner.includes("border")) return { kind: "border" } as const;
-      if (inner.includes("inside")) continue;
-      if (match && match.id !== port.id) return { kind: "border" } as const;
-      match = port;
-    }
-  }
-  return match ? { kind: "inside", port: match } as const : { kind: "outside" } as const;
+  const match = matchBoundaryPort(tile.ports, point, radius, radius / 30_000,
+    (geometry) => geometry.limits, (geometry) => geometry.polygons);
+  if (match === undefined) return { kind: "border" } as const;
+  return match ? { kind: "inside", port: match.port } as const : { kind: "outside" } as const;
 }
 
 export function nearbyPorts(tile: AtlasTile, position: Coordinates, currentId?: string) {

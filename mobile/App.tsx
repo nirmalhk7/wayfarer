@@ -267,6 +267,20 @@ function LastTrade({ game, onUpgrades }: { game: GameState; onUpgrades: () => vo
   );
 }
 
+function Dialog({ children, onClose, visible = true }: {
+  children: React.ReactNode;
+  onClose: () => void;
+  visible?: boolean;
+}) {
+  return (
+    <Modal transparent visible={visible} onRequestClose={onClose}>
+      <ScrollView contentContainerStyle={styles.modalScrim}>
+        <View style={styles.encounterCard} accessibilityViewIsModal>{children}</View>
+      </ScrollView>
+    </Modal>
+  );
+}
+
 function EncounterModal({ game, onResolve }: {
   game: GameState;
   onResolve: (choice: "run" | "pay" | "fight" | "help") => void;
@@ -280,29 +294,25 @@ function EncounterModal({ game, onResolve }: {
       ? "A customs cutter requests manifest verification and an expedited inspection fee."
       : "A damaged courier is broadcasting a weak rescue signal.";
   return (
-    <Modal transparent visible onRequestClose={() => { /* Resolve the encounter before returning to flight. */ }}>
-      <ScrollView contentContainerStyle={styles.modalScrim}>
-        <View style={styles.encounterCard} accessibilityViewIsModal>
-          <Text style={styles.alertCode}>PRIORITY CONTACT · SEVERITY {encounter.severity}</Text>
-          <Text style={styles.encounterTitle}>{encounter.type.toUpperCase()}</Text>
-          <Text style={styles.encounterCopy}>{copy}</Text>
-          <View style={styles.encounterActions}>
-            {distress ? (
-              <>
-                <Button label="RENDER AID" onPress={() => onResolve("help")} />
-                <Button label="BREAK CONTACT" onPress={() => onResolve("run")} tone="ghost" />
-              </>
-            ) : (
-              <>
-                <Button label="FIGHT" onPress={() => onResolve("fight")} tone="danger" />
-                <Button label="PAY" onPress={() => onResolve("pay")} />
-                <Button label="RUN" onPress={() => onResolve("run")} tone="ghost" />
-              </>
-            )}
-          </View>
-        </View>
-      </ScrollView>
-    </Modal>
+    <Dialog onClose={() => { /* Resolve the encounter before returning to flight. */ }}>
+      <Text style={styles.alertCode}>PRIORITY CONTACT · SEVERITY {encounter.severity}</Text>
+      <Text style={styles.encounterTitle}>{encounter.type.toUpperCase()}</Text>
+      <Text style={styles.encounterCopy}>{copy}</Text>
+      <View style={styles.encounterActions}>
+        {distress ? (
+          <>
+            <Button label="RENDER AID" onPress={() => onResolve("help")} />
+            <Button label="BREAK CONTACT" onPress={() => onResolve("run")} tone="ghost" />
+          </>
+        ) : (
+          <>
+            <Button label="FIGHT" onPress={() => onResolve("fight")} tone="danger" />
+            <Button label="PAY" onPress={() => onResolve("pay")} />
+            <Button label="RUN" onPress={() => onResolve("run")} tone="ghost" />
+          </>
+        )}
+      </View>
+    </Dialog>
   );
 }
 
@@ -322,24 +332,20 @@ function LiveContactAlert({ contact, saving, onChoice, onLater }: {
 }) {
   const pirates = contact.type === "pirates";
   return (
-    <Modal transparent visible onRequestClose={onLater}>
-      <ScrollView contentContainerStyle={styles.modalScrim}>
-        <View style={styles.encounterCard} accessibilityViewIsModal>
-          <Text accessibilityRole="header" style={styles.encounterTitle}>{pirates ? "Pirate contact" : "Customs patrol"}</Text>
-          <Text style={styles.encounterCopy}>
-            {pirates ? "Stopping pays the raiders' toll." : "Stopping accepts inspection and pays the inspection fee."}
-            {" "}Surrender pays a larger settlement.
-          </Text>
-          <View style={styles.encounterActions}>
-            <Button label="Evade" onPress={() => onChoice("evade")} disabled={saving} tone="ghost" />
-            <Button label="Stop" onPress={() => onChoice("stop")} disabled={saving} />
-            <Button label="Surrender" onPress={() => onChoice("surrender")} disabled={saving} tone="ghost" />
-            <Button label="Fight" onPress={() => onChoice("fight")} disabled={saving} tone="danger" />
-            <Button label="Later" onPress={onLater} disabled={saving} tone="ghost" />
-          </View>
-        </View>
-      </ScrollView>
-    </Modal>
+    <Dialog onClose={onLater}>
+      <Text accessibilityRole="header" style={styles.encounterTitle}>{pirates ? "Pirate contact" : "Customs patrol"}</Text>
+      <Text style={styles.encounterCopy}>
+        {pirates ? "Stopping pays the raiders' toll." : "Stopping accepts inspection and pays the inspection fee."}
+        {" "}Surrender pays a larger settlement.
+      </Text>
+      <View style={styles.encounterActions}>
+        <Button label="Evade" onPress={() => onChoice("evade")} disabled={saving} tone="ghost" />
+        <Button label="Stop" onPress={() => onChoice("stop")} disabled={saving} />
+        <Button label="Surrender" onPress={() => onChoice("surrender")} disabled={saving} tone="ghost" />
+        <Button label="Fight" onPress={() => onChoice("fight")} disabled={saving} tone="danger" />
+        <Button label="Later" onPress={onLater} disabled={saving} tone="ghost" />
+      </View>
+    </Dialog>
   );
 }
 
@@ -973,23 +979,19 @@ function Wayfarer() {
         ))}
       </View>
 
-      <Modal visible={resetMode !== null} transparent onRequestClose={() => { if (!resetting) setResetMode(null); }}>
-        <ScrollView contentContainerStyle={styles.modalScrim}>
-          <View style={styles.encounterCard} accessibilityViewIsModal>
-            <Text style={styles.receiptTitle} accessibilityRole="header">
-              {resetMode === "live" ? "Reset Live game data?" : "Reset Training game data?"}
-            </Text>
-            <Text style={styles.receiptLine}>
-              {resetMode === "live"
-                ? "This permanently removes Live progress, coordinates and docking data from the app. Your Training save is kept."
-                : "This permanently removes Training progress and its saved coordinates from the app. Your Live save is kept."}
-            </Text>
-            <Button label="Cancel" disabled={resetting} tone="ghost" onPress={() => setResetMode(null)} />
-            <Button label={resetMode === "live" ? "Confirm Live reset" : "Confirm Training reset"}
-              disabled={resetting} tone="danger" onPress={() => { void resetCampaign(); }} />
-          </View>
-        </ScrollView>
-      </Modal>
+      <Dialog visible={resetMode !== null} onClose={() => { if (!resetting) setResetMode(null); }}>
+        <Text style={styles.receiptTitle} accessibilityRole="header">
+          {resetMode === "live" ? "Reset Live game data?" : "Reset Training game data?"}
+        </Text>
+        <Text style={styles.receiptLine}>
+          {resetMode === "live"
+            ? "This permanently removes Live progress, coordinates and docking data from the app. Your Training save is kept."
+            : "This permanently removes Training progress and its saved coordinates from the app. Your Live save is kept."}
+        </Text>
+        <Button label="Cancel" disabled={resetting} tone="ghost" onPress={() => setResetMode(null)} />
+        <Button label={resetMode === "live" ? "Confirm Live reset" : "Confirm Training reset"}
+          disabled={resetting} tone="danger" onPress={() => { void resetCampaign(); }} />
+      </Dialog>
       <EncounterModal game={game} onResolve={handleEncounter} />
       {safeContact && dismissedContact !== safeContact.portId && <LiveContactAlert
         contact={safeContact} saving={contactSaving || (networkLive && remote.busy)}
