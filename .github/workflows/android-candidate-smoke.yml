@@ -1,0 +1,136 @@
+name: Wayfarer candidate Android smoke
+
+on:
+  push:
+    branches:
+      - 'qa/wayfarer-candidate-*'
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    if: github.repository == 'nirmalhk7/wayfarer' && startsWith(github.ref, 'refs/heads/qa/wayfarer-candidate-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pr: '5'
+            head: 5c0e9c07e242d8ce9407bea0a3d3b2e3bf649756
+            tree: 6bdab35d068bc1758112f20282e277d82ab1f2c7
+          - pr: '6'
+            head: 284b0b30506b033d59a034c5214b5772cae7833b
+            tree: 22c01375eaa7873f2b347c79ce897bd8758bb191
+    env:
+      BASE_SHA: dfe579361fe5b570fc82b1db644ef435f1fda635
+      PR_NUMBER: ${{ matrix.pr }}
+      PR_SHA: ${{ matrix.head }}
+      EXPECTED_TREE: ${{ matrix.tree }}
+      CI: 'true'
+      EXPO_OFFLINE: '1'
+      EXPO_PUBLIC_WAYFARER_TRADE_URL: ''
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Construct and verify exact candidate source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = $'.github/workflows/android-candidate-smoke.yml\ntools/native-candidate-smoke.py'
+          cp tools/native-candidate-smoke.py "$RUNNER_TEMP/native-candidate-smoke.py"
+          public_repo="https://github.com/nirmalhk7/wayfarer.git"
+          git fetch --no-tags --depth=15 "$public_repo" "$BASE_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$BASE_SHA"
+          git fetch --no-tags --depth=15 "$public_repo" "refs/pull/$PR_NUMBER/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$PR_SHA"
+          candidate_tree=$(git merge-tree --write-tree "$BASE_SHA" "$PR_SHA")
+          test "$candidate_tree" = "$EXPECTED_TREE"
+          git read-tree --reset -u "$candidate_tree"
+          test "$(git write-tree)" = "$candidate_tree"
+          git diff --quiet
+          mkdir -p evidence
+          printf 'main=%s\npr=%s\nhead=%s\ntree=%s\nworkflow=%s\n' "$BASE_SHA" "$PR_NUMBER" "$PR_SHA" "$candidate_tree" "$GITHUB_SHA" | tee evidence/candidate.txt
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Test with the pinned national atlas
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --prefix mobile
+          npm ci --prefix backend
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-gdal python3-venv
+          /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/atlas-python"
+          python="$RUNNER_TEMP/atlas-python/bin/python"
+          "$python" -m pip install 'shapely==2.1.2'
+          archive="$RUNNER_TEMP/tl_2026_us_county.zip"
+          curl --fail --silent --show-error --location --retry 3 \
+            "$(jq -er .url tools/tiger2026-county-source.json)" -o "$archive"
+          "$python" tools/build-port-atlas.py "$archive" tools/tiger2026-county-source.json "$RUNNER_TEMP/atlas" --workers 2
+          WAYFARER_ATLAS_TEST_DATA="$RUNNER_TEMP/atlas/county2026-v2" npm test
+          npm --prefix backend run bundle:vercel -- --check
+      - name: Set up Android build tools and hosted emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if ! test -x "$sdk"; then sdk=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -print -quit); fi
+          test -x "$sdk"
+          (set +o pipefail; yes | "$sdk" --licenses) >/dev/null
+          "$sdk" 'platform-tools' 'emulator' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'system-images;android-34;google_apis;x86_64'
+          sudo chown "$(id -u)" /dev/kvm
+          sudo chmod u+rw /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+      - name: Build and verify isolated signed preview
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash mobile/tools/build-preview-apk.sh "$RUNNER_TEMP/wayfarer-candidate-apk" "$RUNNER_TEMP/atlas/county2026-v2" 2>&1 | tee evidence/build.txt
+          cp "$RUNNER_TEMP/wayfarer-candidate-apk/Wayfarer-android-preview.apk.sha256" evidence/apk.sha256
+      - name: Launch signed candidate offline on the hosted emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/wayfarer-avd" ANDROID_USER_HOME="$RUNNER_TEMP/wayfarer-android-user"
+          mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
+          avd="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          if ! test -x "$avd"; then avd=$(find "$ANDROID_HOME/cmdline-tools" -name avdmanager -print -quit); fi
+          test -x "$avd"
+          printf 'no\n' | "$avd" create avd --name WayfarerSmoke --package 'system-images;android-34;google_apis;x86_64' --device pixel_4
+          export ANDROID_SERIAL=emulator-5554
+          "$ANDROID_HOME/platform-tools/adb" start-server
+          "$ANDROID_HOME/emulator/emulator" -avd WayfarerSmoke -port 5554 -accel on -gpu swiftshader_indirect \
+            -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -cores 2 -memory 3072 \
+            >evidence/emulator.log 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          python3 "$RUNNER_TEMP/native-candidate-smoke.py" "$RUNNER_TEMP/wayfarer-candidate-apk/Wayfarer-android-preview.apk" 2>&1 | tee evidence/smoke.txt
+      - name: Record outcome even if checkout or preparation failed
+        if: always()
+        shell: bash
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          printf 'status=%s\nexpected_main=%s\nexpected_pr=%s\nexpected_head=%s\nexpected_tree=%s\n' "$JOB_STATUS" "$BASE_SHA" "$PR_NUMBER" "$PR_SHA" "$EXPECTED_TREE" > evidence/job-status.txt
+      - name: Retain logs and emulator screenshots for review
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: wayfarer-pr-${{ matrix.pr }}-candidate-evidence
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: error
