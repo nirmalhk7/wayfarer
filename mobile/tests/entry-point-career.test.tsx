@@ -316,6 +316,45 @@ test("historical Training save survives interrupted migration and relaunches off
   expect(permission).not.toHaveBeenCalled();
 });
 
+test("Training only acknowledges a trade after saving it and can retry a failed write", async () => {
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const mounted = await render(<RegisteredApp />);
+  await screen.findByRole("switch", { name: "Training simulator" });
+  await press("Simulate approach to Wayfarer Freeport");
+  await press("PAY");
+  await tab("Station");
+  await press("Open trade counter");
+
+  const before = await campaign("training");
+  expect(before?.player.cargo.ion_fuel).toBeUndefined();
+  const write = jest.spyOn(AsyncStorage, "setItem");
+  let failWrite!: (error: Error) => void;
+  write.mockClear();
+  write.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { failWrite = reject; }));
+  await press(/^Buy Ion Fuel,/);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText("Last trade receipt")).toBeNull();
+  expect(screen.getByRole("button", { name: /^Buy Ion Fuel,/ })).toBeDisabled();
+  expect(await campaign("training")).toEqual(before);
+
+  await act(async () => failWrite(new Error("Synthetic storage failure")));
+  await screen.findByText("Trade could not be saved. Try again.");
+  expect(screen.queryByText("Last trade receipt")).toBeNull();
+  expect(await campaign("training")).toEqual(before);
+  await press(/^Buy Ion Fuel,/);
+  await screen.findByText("Bought 1 × Ion Fuel at Wayfarer Freeport");
+  const settled = await campaign("training");
+  expect(settled?.player.cargo.ion_fuel).toBe(1);
+  expect(settled?.player.credits).toBe(before!.player.credits - settled!.lastTrade!.unitPrice);
+
+  await mounted.unmount();
+  await render(<RegisteredApp />);
+  await screen.findByRole("switch", { name: "Training simulator" });
+  await tab("Station");
+  expect(screen.getByText("Bought 1 × Ion Fuel at Wayfarer Freeport")).toBeTruthy();
+  expect(await campaign("training")).toEqual(settled);
+});
+
 test("Expo entry point settles a Training shipment, pays for capacity and restores it", async () => {
   const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
   const mounted = await render(<RegisteredApp />);
