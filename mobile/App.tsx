@@ -374,8 +374,8 @@ function Wayfarer() {
   const live = usePortArrival(mode === "live" && liveRequested, liveStartAttempt);
   const [resetMode, setResetMode] = useState<CampaignMode | null>(null);
   const [resetting, setResetting] = useState(false);
-  const [contractSaving, setContractSaving] = useState(false);
-  const contractSavingRef = useRef(false);
+  const [trainingSaving, setTrainingSaving] = useState(false);
+  const trainingSavingRef = useRef(false);
   const contactSavingRef = useRef(false);
   const [contactSaving, setContactSaving] = useState(false);
   const [dismissedContact, setDismissedContact] = useState<string>();
@@ -544,7 +544,7 @@ function Wayfarer() {
   }, [trainingCampaign, saveReady]);
 
   async function resetCampaign() {
-    if (!resetMode || resetInProgress.current || contractSavingRef.current || contactSavingRef.current || (networkLive && remote.busy)) return;
+    if (!resetMode || resetInProgress.current || trainingSavingRef.current || contactSavingRef.current || (networkLive && remote.busy)) return;
     const target = resetMode;
     resetInProgress.current = true;
     setResetting(true);
@@ -580,7 +580,7 @@ function Wayfarer() {
   }
 
   function mutate(action: (current: GameState) => GameState, success: string) {
-    if (resetInProgress.current || contractSavingRef.current) return;
+    if (resetInProgress.current || trainingSavingRef.current) return;
     if (mode === "live" && (!live.eligiblePortId() || safeContact || contactSavingRef.current)) return;
     try {
       const base = campaignsRef.current[mode];
@@ -596,27 +596,36 @@ function Wayfarer() {
     }
   }
 
-  async function saveContract(action: (current: GameState) => GameState, message: string) {
-    if (mode !== "training" || contractSavingRef.current || resetInProgress.current || !dockedPort) return;
-    contractSavingRef.current = true;
-    setContractSaving(true);
+  async function saveDockedTrainingAction(
+    action: (current: GameState) => GameState,
+    message: string,
+    saveError?: string,
+  ) {
+    if (mode !== "training" || trainingSavingRef.current || resetInProgress.current || !dockedPort) return;
+    trainingSavingRef.current = true;
+    setTrainingSaving(true);
     try {
       const current = campaignsRef.current[mode];
       if (activeDockedPort(current, coordinator)?.id !== dockedPort.id) return;
       const next = action(current);
-      await trainingSaveQueue.current.writeThrough(next);
-      setCampaigns((previous) => ({ ...previous, [mode]: next }));
+      await trainingSaveQueue.current.writeThrough(next).catch((error: unknown) => {
+        throw saveError ? new Error(saveError) : error;
+      });
+      campaignsRef.current = updateCampaign(campaignsRef.current, mode, () => next);
+      setCampaigns((previous) => updateCampaign(previous, mode, () => next));
       setNotice(message);
+      return true;
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Contract could not be saved. Try again.");
+      return false;
     } finally {
-      contractSavingRef.current = false;
-      setContractSaving(false);
+      trainingSavingRef.current = false;
+      setTrainingSaving(false);
     }
   }
 
   function simulateQualification() {
-    if (contractSavingRef.current) return;
+    if (trainingSavingRef.current) return;
     let next = createDockingCoordinator({ id: selectedPort.id, coords: selectedPort.position });
     const start = Date.now();
     for (let elapsed = 0; elapsed <= 600_000; elapsed += 15_000) {
@@ -641,7 +650,7 @@ function Wayfarer() {
   }
 
   function plotCourse(portId: string) {
-    if (contractSavingRef.current || mode !== "training") return;
+    if (trainingSavingRef.current || mode !== "training") return;
     const port = game.ports.find((candidate) => candidate.id === portId);
     if (!port) return;
     setTrainingTarget(portId);
@@ -661,14 +670,20 @@ function Wayfarer() {
       }, undefined, () => AppState.currentState === "active" && live.eligiblePortId() === order.portId);
       return;
     }
+    if (mode === "training") {
+      void saveDockedTrainingAction(
+        (current) => trade(current, order),
+        side === "sell" ? "Sale complete. Check your receipt." : "Cargo loaded. Choose your next stop on the compass.",
+        "Trade could not be saved. Try again.",
+      ).then((saved) => {
+        if (saved === true) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        if (saved === false) void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      });
+      return;
+    }
     mutate(
-      (current) => {
-        if (mode === "training") return trade(current, order);
-        const traded = trade({ ...current, dockedPortId: order.portId }, order);
-        return { ...traded, dockedPortId: null };
-      },
-      side === "sell" ? "Sale complete. Check your receipt."
-        : mode === "live" ? "Cargo loaded. Your hold travels with you." : "Cargo loaded. Choose your next stop on the compass.",
+      (current) => ({ ...trade({ ...current, dockedPortId: order.portId }, order), dockedPortId: null }),
+      side === "sell" ? "Sale complete. Check your receipt." : "Cargo loaded. Your hold travels with you.",
     );
   }
 
@@ -777,7 +792,7 @@ function Wayfarer() {
                 }} />
               ) : mode === "training" ? (
                 <Button label="Simulate approach" accessibilityLabel={"Simulate approach to " + selectedPort.name}
-                  onPress={simulateQualification} disabled={contractSaving} />
+                  onPress={simulateQualification} disabled={trainingSaving} />
               ) : (
                 <Button label={liveRequested ? "Retry Live navigation" : "Start live navigation"} onPress={() => {
                   setLiveRequested(true);
@@ -806,9 +821,9 @@ function Wayfarer() {
                   <Text style={styles.trainingTitle}>Training simulator</Text>
                   <Text style={styles.trainingCopy}>Training starts offline. Live navigation requires a separate action.</Text>
                 </View>
-                <Switch accessibilityLabel="Training simulator" disabled={contractSaving}
+                <Switch accessibilityLabel="Training simulator" disabled={trainingSaving}
                   onValueChange={(enabled) => {
-                    if (contractSavingRef.current) return;
+                    if (trainingSavingRef.current) return;
                     if (enabled) setLiveRequested(false);
                     setMode(enabled ? "training" : "live");
                     setNotice(enabled ? "TRAINING CAMPAIGN ACTIVE · LIVE PROGRESS UNCHANGED" : "LIVE CAMPAIGN ACTIVE");
@@ -893,9 +908,9 @@ function Wayfarer() {
                 </>
               )}
               {mode === "training" && (!dockedPort || stationPanel === "contracts") && (
-                <CargoContract game={game} dockedPortId={dockedPort?.id} saving={contractSaving}
-                  onAccept={() => { void saveContract(acceptDelivery, "Contract accepted. Buy Ion Fuel at Wayfarer Freeport."); }}
-                  onDeliver={() => { void saveContract(completeDelivery, "Delivery complete. Received " + DELIVERY.reward + " cr."); }} />
+                <CargoContract game={game} dockedPortId={dockedPort?.id} saving={trainingSaving}
+                  onAccept={() => { void saveDockedTrainingAction(acceptDelivery, "Contract accepted. Buy Ion Fuel at Wayfarer Freeport."); }}
+                  onDeliver={() => { void saveDockedTrainingAction(completeDelivery, "Delivery complete. Received " + DELIVERY.reward + " cr."); }} />
               )}
               {(mode === "live" || !dockedPort || stationPanel === "trade") && (
                 <LastTrade game={game} onUpgrades={() => setTab("ship")} />
@@ -905,7 +920,7 @@ function Wayfarer() {
                   <SectionHeader title="Trade counter" />
                   {dockedPort.market.map((quote) => (
                     <MarketRow key={mode + "-" + dockedPort.id + "-" + quote.commodityId}
-                      game={game} disabled={networkLive && (remote.busy || !!remote.pending || !!remote.status)}
+                      game={game} disabled={trainingSaving || (networkLive && (remote.busy || !!remote.pending || !!remote.status))}
                       onOrder={(side, quantity) => executeTrade(quote, side, quantity)} quote={quote} />
                   ))}
                   <Text style={styles.spreadNote}>{networkLive ? "Orders use the latest verified server quote." : "Station prices are local to this save."}</Text>
@@ -972,7 +987,7 @@ function Wayfarer() {
                 </Text>
                 <Text style={styles.receiptLine}>Android manages app permissions and system backups separately.</Text>
                 <Button label={`Reset ${mode === "live" ? "Live" : "Training"} game data`}
-                  disabled={contractSaving} onPress={() => setResetMode(mode)} tone="ghost" />
+                  disabled={trainingSaving} onPress={() => setResetMode(mode)} tone="ghost" />
               </View>
             </View>
           </>
