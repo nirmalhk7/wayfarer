@@ -32,6 +32,11 @@ function proof(portId: string, completedAt = 1_000): DockingProof {
   };
 }
 
+test("great-circle distance remains finite for opposite points after floating-point rounding", () => {
+  const meters = distanceMeters({ latitude: 0.08, longitude: 0 }, { latitude: -0.08, longitude: 180 });
+  assert.ok(Math.abs(meters - Math.PI * 6_371_000) < 0.01);
+});
+
 test("new campaign starts at a real-position freeport with six destinations", () => {
   const state = game();
   assert.equal(state.ports.length, 7);
