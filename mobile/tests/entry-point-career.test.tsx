@@ -1,6 +1,8 @@
 
 import { afterEach, beforeEach, expect, jest, test } from "@jest/globals";
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import * as FileSystem from "expo-file-system/legacy";
@@ -270,6 +272,48 @@ test("Expo startup replaces old Training coordinates and keeps progress", async 
   });
   expect(jest.mocked(Location.requestForegroundPermissionsAsync).mock.calls).toHaveLength(permissionCalls);
   expect(jest.mocked(Location.watchPositionAsync).mock.calls).toHaveLength(watchCalls);
+});
+
+test("historical Training save survives interrupted migration and relaunches offline", async () => {
+  const fixture = readFileSync(join(__dirname, "fixtures/legacy-training-a88f020.json"), "utf8").trimEnd();
+  const key = storageKeyForMode("training");
+  const old = JSON.parse(fixture).game;
+  expect(old.origin).toEqual({ latitude: 10.123456, longitude: 20.654321 });
+  expect(old.player.cargo.ion_fuel).toBe(2);
+  await AsyncStorage.setItem(key, fixture);
+  const write = jest.spyOn(AsyncStorage, "setItem").mockRejectedValueOnce(new Error("Interrupted migration"));
+  const network = jest.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline"));
+  const permission = jest.spyOn(Location, "requestForegroundPermissionsAsync").mockClear();
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+
+  const first = await render(<RegisteredApp />);
+  await screen.findByText("SAVE FAILED · TRAINING CAMPAIGN REMAINS IN MEMORY");
+  expect(await AsyncStorage.getItem(key)).toBe(fixture);
+  await first.unmount();
+
+  const second = await render(<RegisteredApp />);
+  await screen.findByRole("switch", { name: "Training simulator" });
+  let migrated: string | null = null;
+  await waitFor(async () => {
+    migrated = await AsyncStorage.getItem(key);
+    expect(migrated).not.toBe(fixture);
+    const game = decodeGameState(migrated, "training");
+    expect(game?.origin).toEqual({ latitude: 39.7392, longitude: -104.9903 });
+    expect(game?.player).toMatchObject(old.player);
+    expect(game?.ports[0].market).toEqual(old.ports[0].market);
+  });
+  await second.unmount();
+
+  write.mockClear();
+  await render(<RegisteredApp />);
+  await screen.findByRole("switch", { name: "Training simulator" });
+  await tab("Hold");
+  expect(screen.getByText(old.player.credits + " CR")).toBeTruthy();
+  expect(screen.getByText("2/8")).toBeTruthy();
+  await waitFor(() => expect(write).toHaveBeenCalledWith(key, migrated));
+  expect(await AsyncStorage.getItem(key)).toBe(migrated);
+  expect(network).not.toHaveBeenCalled();
+  expect(permission).not.toHaveBeenCalled();
 });
 
 test("Expo entry point settles a Training shipment, pays for capacity and restores it", async () => {
@@ -851,6 +895,175 @@ test.each(contacts.flatMap((contact) => (["Evade", "Stop", "Surrender", "Fight"]
 
 
 const nationalAtlas = process.env.WAYFARER_ATLAS_TEST_DATA;
+const releasePhase = process.env.WAYFARER_QA_PHASE;
+if (releasePhase) test("Live order survives application process death", async () => {
+  const directory = process.env.WAYFARER_QA_DIRECTORY!;
+  const origin = process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL!;
+  expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+  expect(["interrupt", "recover"]).toContain(releasePhase);
+  const committed = process.env.WAYFARER_QA_FAULT === "after-commit";
+  const storageFile = join(directory, "client.json");
+  const interruptionFile = join(directory, "interrupted.json");
+  const sessionKey = "wayfarer.mobile.server-market.session.v1";
+  const pendingKey = "wayfarer.mobile.server-market.pending.v1";
+  const token = "a".repeat(64);
+  const durableKeys = new Set([sessionKey, pendingKey]);
+  const entries: Record<string, string> = releasePhase === "interrupt"
+    ? { [sessionKey]: token }
+    : JSON.parse(readFileSync(storageFile, "utf8"));
+  await AsyncStorage.multiSet(Object.entries(entries));
+  function persistEntries() {
+    writeFileSync(storageFile + ".tmp", JSON.stringify(entries));
+    renameSync(storageFile + ".tmp", storageFile);
+  }
+  jest.spyOn(AsyncStorage, "setItem").mockImplementation(async (key, value) => {
+    await AsyncStorage.multiSet([[key, value]]);
+    if (!durableKeys.has(key)) return;
+    entries[key] = value;
+    persistEntries();
+  });
+  jest.spyOn(AsyncStorage, "removeItem").mockImplementation(async (key) => {
+    await AsyncStorage.multiRemove([key]);
+    if (!durableKeys.has(key)) return;
+    delete entries[key];
+    persistEntries();
+  });
+
+  function localRequest(options: RequestInit = {}) {
+    return new Promise<Response>((resolve, reject) => {
+      const request = httpRequest(origin + "/v1/live", {
+        method: options.method,
+        headers: options.headers as Record<string, string>,
+        signal: options.signal ?? undefined,
+      }, (response) => {
+        response.setEncoding("utf8");
+        let body = "";
+        response.on("data", (chunk) => { body += chunk; });
+        response.on("error", reject);
+        response.on("end", () => {
+          const status = response.statusCode!;
+          resolve({ ok: status >= 200 && status < 300, status, json: async () => JSON.parse(body) } as Response);
+        });
+      });
+      request.on("error", reject);
+      request.end(typeof options.body === "string" ? options.body : undefined);
+    });
+  }
+
+  const posts: string[] = [];
+  const receiptIds: string[] = [];
+  let online = releasePhase === "interrupt";
+  let interruptOrder!: () => void;
+  const interrupted = new Promise<void>((resolve) => { interruptOrder = resolve; });
+  jest.spyOn(globalThis, "fetch").mockImplementation(async (input, options) => {
+    expect(input).toBe(origin + "/v1/live");
+    const headers = options?.headers as Record<string, string>;
+    expect(headers.Authorization).toBe("Bearer " + token);
+    if (!online) throw new Error("Synthetic offline launch");
+    if (headers["X-Wayfarer-Command"]) receiptIds.push(headers["X-Wayfarer-Command"]);
+    if (!options?.body || JSON.parse(String(options.body)).kind !== "trade") return localRequest(options);
+
+    const encoded = String(options.body);
+    posts.push(encoded);
+    expect(JSON.parse(readFileSync(storageFile, "utf8"))[pendingKey]).toBe(encoded);
+    if (releasePhase === "interrupt") {
+      const before = await localRequest({ headers: { Authorization: "Bearer " + token } }).then((reply) => reply.json());
+      if (committed) expect((await localRequest(options)).status).toBe(200);
+      writeFileSync(interruptionFile, JSON.stringify({ encoded, before }));
+      interruptOrder();
+      return new Promise<Response>(() => {}); // The parent kills this process before any response is delivered.
+    }
+    return localRequest(options);
+  });
+
+  let now = 8_000_000;
+  jest.spyOn(Date, "now").mockImplementation(() => now);
+  let listener!: Location.LocationCallback;
+  const fix = (step = 0) => ({
+    timestamp: now,
+    coords: {
+      latitude: 37.5585 + step * .000068, longitude: -122.2711, accuracy: 5, speed: 1.5,
+      altitude: null, altitudeAccuracy: null, heading: null,
+    },
+  });
+  jest.mocked(Location.requestForegroundPermissionsAsync).mockResolvedValueOnce({
+    status: Location.PermissionStatus.GRANTED, granted: true, canAskAgain: true, expires: "never",
+  });
+  jest.mocked(Location.getCurrentPositionAsync).mockResolvedValueOnce(fix());
+  jest.mocked(Location.watchPositionAsync).mockImplementationOnce(async (_options, callback) => {
+    listener = callback;
+    return { remove() {} };
+  });
+  downloaded.offline(false);
+  downloaded.restart();
+
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  await render(<RegisteredApp />);
+  await fireEvent(await screen.findByRole("switch", { name: "Training simulator" }), "valueChange", false);
+
+  if (releasePhase === "recover") {
+    await tab("Station");
+    await screen.findByText("Connect to the trade server to use Live markets.");
+    expect(JSON.parse(readFileSync(storageFile, "utf8"))).toEqual(entries);
+    expect(await AsyncStorage.getItem(pendingKey)).toBe(entries[pendingKey]);
+    expect(posts).toEqual([]);
+    await tab("Bridge");
+  }
+
+  await press("Start live navigation");
+  await screen.findByText("Arrived in San Mateo");
+  const walking = jest.mocked(Location.watchMotionActivityAsync).mock.calls.at(-1)![0];
+  const activities = Object.fromEntries(["automotive", "cycling", "running", "walking", "stationary", "unknown"]
+    .map((name) => [name, { detected: name === "walking", confidence: name === "walking" ? 2 : 0 }])) as Location.MotionActivityObject["activities"];
+  for (let step = 0; step <= 4; step++) {
+    now += 5_000;
+    await act(async () => {
+      walking({ activities, timestamp: now });
+      listener(fix(step));
+    });
+  }
+  await tab("Station");
+  if (releasePhase === "interrupt") {
+    await screen.findByRole("button", { name: /^Buy Ion Fuel,/ });
+    await fireEvent.changeText(screen.getByLabelText("Ion Fuel units"), "2");
+    await press(/^Buy Ion Fuel,/);
+    await interrupted;
+    process.stdout.write("WAYFARER_QA_ORDER_INTERRUPTED\n");
+    await new Promise<void>(() => {});
+    return;
+  }
+
+  const { encoded, before } = JSON.parse(readFileSync(interruptionFile, "utf8"));
+  expect(entries[pendingKey]).toBe(encoded);
+  const order = JSON.parse(encoded);
+  const oldQuote = before.markets[0].market.find((quote: { commodityId: string }) => quote.commodityId === "ion_fuel");
+  online = true;
+  await press("Reconnect to trade server");
+  await screen.findByText("Bought 2 × Ion Fuel at San Mateo");
+  expect(screen.getByText("Concourse · " + (before.player.credits - 2 * oldQuote.ask) + " CR available")).toBeTruthy();
+  expect(screen.getByText(new RegExp("^Stock " + (oldQuote.stock - 2) + " · In hold 2 ·"))).toBeTruthy();
+  expect(receiptIds).toEqual([order.id]);
+  expect(posts).toEqual(committed ? [] : [encoded]);
+  await waitFor(() => expect(entries[pendingKey]).toBeUndefined());
+
+  const auth = { Authorization: "Bearer " + token };
+  const receipt = await localRequest({ headers: { ...auth, "X-Wayfarer-Command": order.id } }).then((reply) => reply.json());
+  expect(receipt).toMatchObject({
+    applied: true, version: before.version + 1,
+    player: { credits: before.player.credits - 2 * oldQuote.ask, cargo: { ion_fuel: 2 } },
+  });
+  const record = join(directory, createHash("sha256").update(token).digest("hex"));
+  const savedRecord = readFileSync(record, "utf8");
+  const replay = await localRequest({
+    method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: encoded,
+  });
+  expect(replay.status).toBe(200);
+  const { applied: _applied, ...settled } = receipt;
+  expect(await replay.json()).toEqual(settled);
+  expect(readFileSync(record, "utf8")).toBe(savedRecord);
+  expect(JSON.parse(readFileSync(storageFile, "utf8"))).toEqual({ [sessionKey]: token });
+}, 40_000);
+
 (nationalAtlas ? test : test.skip)("registered Live Compass opens a real bundled port on first launch offline", async () => {
   const network = jest.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline test"));
   const fileRead = jest.mocked(FileSystem.readAsStringAsync);

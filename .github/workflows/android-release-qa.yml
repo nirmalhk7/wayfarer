@@ -1,0 +1,89 @@
+name: Android release QA
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/android-release-qa.yml'
+      - 'tools/release-qa/**'
+      - 'mobile/App.tsx'
+      - 'mobile/index.ts'
+      - 'mobile/app.json'
+      - 'mobile/package-lock.json'
+      - 'mobile/src/persistence.ts'
+      - 'mobile/src/network/**'
+      - 'mobile/tests/**'
+      - 'backend/trading*.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      CI: '1'
+      EXPO_OFFLINE: '1'
+      EXPO_PUBLIC_WAYFARER_TRADE_URL: ''
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check release regressions
+        run: |
+          npm ci --prefix mobile
+          npm ci --prefix backend
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-gdal python3-venv
+          /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/atlas-python"
+          python="$RUNNER_TEMP/atlas-python/bin/python"
+          "$python" -m pip install 'shapely==2.1.2'
+          archive="$RUNNER_TEMP/tl_2026_us_county.zip"
+          curl --fail --silent --show-error --location --retry 3 \
+            "$(jq -er .url tools/tiger2026-county-source.json)" -o "$archive"
+          "$python" tools/build-port-atlas.py "$archive" tools/tiger2026-county-source.json "$RUNNER_TEMP/atlas" --workers 2
+          export WAYFARER_ATLAS_TEST_DATA="$RUNNER_TEMP/atlas/county2026-v2"
+          npm test
+          npm run qa:release
+          npm --prefix backend run bundle:vercel -- --check
+      - name: Prepare Android SDK and signed APKs
+        run: |
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          if ! test -x "$tools/sdkmanager"; then tools=$(dirname "$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -print -quit)"); fi
+          (set +o pipefail; yes | "$tools/sdkmanager" --licenses) >/dev/null
+          "$tools/sdkmanager" 'platform-tools' 'emulator' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'system-images;android-34;google_apis;x86_64'
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/release-qa-avd"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          mkdir -p "$ANDROID_AVD_HOME" evidence
+          printf 'no\n' | "$tools/avdmanager" create avd --name WayfarerReleaseQA --package 'system-images;android-34;google_apis;x86_64' --device pixel_4
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/nirmalhk7/wayfarer/releases/download/android-preview-123ab26cfb992d71118e46883f4b37f8f52a37ad/Wayfarer-android-preview.apk \
+            -o "$RUNNER_TEMP/older.apk"
+          printf '%s  %s\n' 'd6ffb56466b4f9f37674568fa0f516a5f1115991e58fe2c472117fcf0bc0f571' "$RUNNER_TEMP/older.apk" | sha256sum -c -
+          bash mobile/tools/build-preview-apk.sh "$RUNNER_TEMP/qa-apk" "$RUNNER_TEMP/atlas/county2026-v2"
+      - name: Upgrade and force-stop on offline Android
+        run: |
+          sudo chown "$(id -u)" /dev/kvm
+          sudo chmod u+rw /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -avd WayfarerReleaseQA -port 5554 -accel on -gpu swiftshader_indirect \
+            -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -cores 2 -memory 3072 \
+            >evidence/emulator.log 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          python3 tools/release-qa/android-upgrade.py "$RUNNER_TEMP/older.apk" \
+            "$RUNNER_TEMP/qa-apk/Wayfarer-android-preview.apk" evidence | tee evidence/upgrade.txt
+      - name: Retain emulator evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: wayfarer-release-qa-evidence
+          path: evidence/
