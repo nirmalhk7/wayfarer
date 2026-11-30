@@ -59,6 +59,7 @@ import {
   storageKeyForMode,
   type CampaignMode,
 } from "./src/persistence";
+import { preserveUnreadableValue, removeUnreadableArchives } from "./src/preserveUnreadableValue";
 import {
   activeDockedPort,
   createLatestWriteQueue,
@@ -75,7 +76,7 @@ import {
 import { clearPersistedDockingCoordinator } from "./src/ui/dockingSessionStore";
 import { COCKPIT as COLORS } from "./src/ui/cockpitTheme";
 import { FlightScene } from "./src/ui/FlightScene";
-import { networkMarketAvailable, useServerMarket } from "./src/network/liveMarket";
+import { LIVE_PENDING_ORDER_KEY, networkMarketAvailable, useServerMarket } from "./src/network/liveMarket";
 import { PortCompass, type PortReading } from "./src/ui/PortCompass";
 import { compassDirection, placeName } from "./src/game/compass";
 import { createNorthCoastTraining, NORTH_COAST_ORIGIN, territoryAt, usesNorthCoastTrainingMap } from "./src/territories/northCoast";
@@ -385,12 +386,16 @@ function Wayfarer() {
       await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, LIVE_RESET_MARKER);
       await AsyncStorage.setItem(storageKeyForMode("live"), LIVE_RESET_MARKER);
       await clearLiveDockingData();
+      await removeUnreadableArchives(LIVE_PENDING_ORDER_KEY);
     }
   }));
   const trainingSaveQueue = useRef(createLatestWriteQueue<GameState | null>(async (snapshot) => {
     const key = storageKeyForMode("training");
     if (snapshot) await AsyncStorage.setItem(key, encodeGameState(snapshot));
-    else await AsyncStorage.removeItem(key);
+    else {
+      await AsyncStorage.removeItem(key);
+      await removeUnreadableArchives(key);
+    }
   }));
 
   const livePort = live.compassPosition ? live.presence.port : null;
@@ -472,7 +477,12 @@ function Wayfarer() {
           ?? decodeGameState(oldLiveRaw ?? legacyRaw, "live");
         const nextLive = decodeGameState(countyRaw, "county-live")
           ?? (previous ? createCountyCampaign(previous) : initialCampaigns.live);
-        const nextTraining = restoreTrainingGame(trainingRaw) ?? initialCampaigns.training;
+        const savedTraining = restoreTrainingGame(trainingRaw);
+        if (trainingRaw !== null && !savedTraining) {
+          await preserveUnreadableValue(storageKeyForMode("training"), trainingRaw);
+          if (cancelled) return;
+        }
+        const nextTraining = savedTraining ?? initialCampaigns.training;
         setCampaigns({ live: nextLive, training: nextTraining });
         setTrainingPosition(nextTraining.origin);
         setCoordinator(createDockingCoordinator({ id: nextTraining.ports[0].id, coords: nextTraining.origin }));
