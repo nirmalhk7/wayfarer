@@ -71,7 +71,11 @@ jobs:
           printf '%s  %s\n' 'd6ffb56466b4f9f37674568fa0f516a5f1115991e58fe2c472117fcf0bc0f571' "$RUNNER_TEMP/older.apk" | sha256sum -c -
           bash mobile/tools/build-preview-apk.sh "$RUNNER_TEMP/qa-apk" "$RUNNER_TEMP/atlas/county2026-v2"
       - name: Upgrade and force-stop on offline Android
+        shell: bash
         run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb start-server
           sudo chown "$(id -u)" /dev/kvm
           sudo chmod u+rw /dev/kvm
           "$ANDROID_HOME/emulator/emulator" -avd WayfarerReleaseQA -port 5554 -accel on -gpu swiftshader_indirect \
@@ -80,7 +84,7 @@ jobs:
           emulator_pid=$!
           trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
           python3 tools/release-qa/android-upgrade.py "$RUNNER_TEMP/older.apk" \
-            "$RUNNER_TEMP/qa-apk/Wayfarer-android-preview.apk" evidence | tee evidence/upgrade.txt
+            "$RUNNER_TEMP/qa-apk/Wayfarer-android-preview.apk" evidence 2>&1 | tee evidence/upgrade.txt
       - name: Retain emulator evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
