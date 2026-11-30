@@ -1,4 +1,4 @@
-import { compassDirection, nearestBoundaryPoint, type CompassDirection } from "../game/compass";
+import { compassDirection, indexBoundary, nearestBoundaryPoint, type BoundaryIndex, type CompassDirection } from "../game/compass";
 import type { Coordinates } from "../game/engine";
 import { matchBoundaryPort } from "../territories/subdivisions";
 
@@ -13,6 +13,8 @@ type Bounds = [number, number, number, number];
 export type AtlasPort = { id: string; name: string };
 type Geometry = { port: AtlasPort; limits: Bounds; polygons: Point[][][] };
 export type AtlasTile = { limits: Bounds; ports: Geometry[] };
+// Weak keys let the index go with the decoded tile when Live navigation moves away.
+const decodedGeometry = new WeakMap<Geometry, BoundaryIndex | false | null>();
 
 export function wrapLongitude(longitude: number): number {
   return longitude >= -180 && longitude < 180 ? longitude
@@ -82,6 +84,7 @@ export function decodeTile(raw: string, key: string): AtlasTile {
       }),
     };
   });
+  for (const geometry of ports) decodedGeometry.set(geometry, null);
   return { limits, ports };
 }
 
@@ -108,15 +111,23 @@ export function nearbyPorts(tile: AtlasTile, position: Coordinates, currentId?: 
   const longitudeScale = Math.cos((Math.abs(from.latitude) + 1.5) * Math.PI / 180);
   const verifiedRange = 110_000 * Math.min(latitudeMargin, longitudeMargin * longitudeScale);
   const readings: (AtlasPort & { current?: boolean; direction?: CompassDirection })[] = [];
-  for (const { port, polygons } of tile.ports) {
+  for (const geometry of tile.ports) {
+    const { port, polygons } = geometry;
     const current = port.id === currentId;
     if (current) {
       readings.push({ ...port, current });
       continue;
     }
+    let index = decodedGeometry.get(geometry);
+    // Scan once on-demand, and build the index if the Compass reuses the tile.
+    if (index === null) decodedGeometry.set(geometry, false);
+    else if (index === false) {
+      index = indexBoundary(polygons);
+      decodedGeometry.set(geometry, index);
+    }
     const closest = nearestBoundaryPoint(from, polygons, (a, b) =>
       !((a[0] === b[0] && (a[0] === west || a[0] === east))
-        || (a[1] === b[1] && (a[1] === south || a[1] === north))));
+        || (a[1] === b[1] && (a[1] === south || a[1] === north))), index || undefined);
     if (!closest) continue;
     const direction = compassDirection(from, { ...closest, longitude: wrapLongitude(closest.longitude) });
     if (direction.meters < verifiedRange) readings.push({ ...port, direction });
