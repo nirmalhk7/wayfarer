@@ -3,13 +3,13 @@ import { distanceMeters, type Coordinates } from "../game/engine";
 const FIX_WINDOW_MS = 10_000;
 const ACTIVITY_WINDOW_MS = 15_000;
 const WALK_WINDOW_MS = 50_000;
-const VEHICLE_PAUSE_MS = 30_000;
+export const VEHICLE_PAUSE_MS = 30_000;
 const MAX_WALK_SPEED = 2.5;
 
 type Fix = Coordinates & { timestamp: number; accuracy: number; speed: number | null };
 type Activity = "walking" | "vehicle" | "stationary" | "unknown";
 
-export function createWalkingVisit() {
+export function createWalkingVisit(onVehiclePause: (until: number) => void) {
   let county: string | undefined;
   let anchor: Fix | undefined;
   let previous: Fix | undefined;
@@ -26,14 +26,22 @@ export function createWalkingVisit() {
     marketUntil = 0;
   }
 
+  function pauseForVehicle(now: number) {
+    const until = now + VEHICLE_PAUSE_MS;
+    if (vehicleUntil === until) return;
+    vehicleUntil = until;
+    onVehiclePause(until);
+  }
+
   return {
     clear,
+    restoreVehiclePause(until: number) { vehicleUntil = until; },
     activity(kind: Activity, time: number, now: number) {
       if (!Number.isFinite(time) || time > now || now - time >= ACTIVITY_WINDOW_MS
         || (latestActivity && time <= latestActivity.time)) return false;
       const prior = latestActivity;
       latestActivity = { kind, time };
-      if (kind === "vehicle") vehicleUntil = now + VEHICLE_PAUSE_MS;
+      if (kind === "vehicle") pauseForVehicle(now);
       if (kind !== "walking") firstWalking = undefined;
       // A stop ends the walking stretch even if no GPS fix arrives during it.
       if (kind === "stationary") anchor = undefined;
@@ -49,7 +57,7 @@ export function createWalkingVisit() {
       const fastDisplacement = previous && elapsed > 0 && elapsed < FIX_WINDOW_MS
         && distanceMeters(previous, fix) - previous.accuracy - accuracy > MAX_WALK_SPEED * elapsed / 1000;
       if (fastDisplacement || (speed !== null && Number.isFinite(speed) && speed > MAX_WALK_SPEED)) {
-        vehicleUntil = now + VEHICLE_PAUSE_MS;
+        pauseForVehicle(now);
       }
       const activity = latestActivity;
       if (!id || speed === null || !Number.isFinite(speed) || speed < 0 || speed > MAX_WALK_SPEED

@@ -3,13 +3,14 @@ import { afterEach, beforeEach, expect, jest, test } from "@jest/globals";
 import { fork } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import * as FileSystem from "expo-file-system/legacy";
+import { File, Paths } from "expo-file-system";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react-native";
 import { registerRootComponent } from "expo";
@@ -83,6 +84,8 @@ beforeEach(() => { AppState.currentState = "active"; });
 
 afterEach(async () => {
   jest.restoreAllMocks();
+  const cooldown = new File(Paths.document, "live-vehicle-cooldown.v1");
+  if (cooldown.exists) cooldown.delete();
   await AsyncStorage.clear();
 });
 
@@ -946,6 +949,17 @@ test("Live reports drive-throughs, credits walking only and restores visits offl
     await move(sanFrancisco, undefined, speed);
     expect(await campaign("live")).toEqual(first);
   }
+  await tab("Bridge");
+  now += 1_000;
+  allow(sanFrancisco);
+  await press("Retry Live navigation");
+  await screen.findByText("Arrived in San Francisco");
+  await screen.findByText("Walk inside this port to log a visit and unlock its market");
+  await walk(sanFrancisco);
+  await tab("Station");
+  expect(screen.getByText("Market encrypted")).toBeTruthy();
+  expect(await campaign("live")).toEqual(first);
+
   now += 31_000;
   await walk(sanFrancisco);
   expect(screen.getByRole("button", { name: /^Buy Ion Fuel/ })).toBeTruthy();
@@ -972,7 +986,7 @@ test("Live reports drive-throughs, credits walking only and restores visits offl
   expect(downloaded.paths.every((path) => /^(?:(?:index|counties)\.json|tiles\/-?\d+_-?\d+\.json)$/.test(path))).toBe(true);
 
   await mounted.unmount();
-  expect(remove).toHaveBeenCalledTimes(1);
+  expect(remove).toHaveBeenCalledTimes(2);
   downloaded.restart();
   downloaded.offline(true);
   try {
@@ -1337,6 +1351,8 @@ if (releasePhase) test("Live order survives application process death", async ()
   const origin = process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL!;
   expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
   expect(["interrupt", "recover"]).toContain(releasePhase);
+  const command = process.env.WAYFARER_QA_COMMAND ?? "trade";
+  const trade = command === "trade";
   const committed = process.env.WAYFARER_QA_FAULT === "after-commit";
   const storageFile = join(directory, "client.json");
   const interruptionFile = join(directory, "interrupted.json");
@@ -1397,7 +1413,7 @@ if (releasePhase) test("Live order survives application process death", async ()
     expect(headers.Authorization).toBe("Bearer " + token);
     if (!online) throw new Error("Synthetic offline launch");
     if (headers["X-Wayfarer-Command"]) receiptIds.push(headers["X-Wayfarer-Command"]);
-    if (!options?.body || JSON.parse(String(options.body)).kind !== "trade") return localRequest(options);
+    if (!options?.body || JSON.parse(String(options.body)).kind !== command) return localRequest(options);
 
     const encoded = String(options.body);
     posts.push(encoded);
@@ -1415,17 +1431,21 @@ if (releasePhase) test("Live order survives application process death", async ()
   let now = 8_000_000;
   jest.spyOn(Date, "now").mockImplementation(() => now);
   let listener!: Location.LocationCallback;
-  const fix = (step = 0) => ({
+  const sanMateo = { latitude: 37.5585, longitude: -122.2711 };
+  const sanFrancisco = { latitude: 37.7599, longitude: -122.4384 };
+  const wrongCountyRecovery = releasePhase === "recover" && !committed;
+  const firstPort = wrongCountyRecovery ? sanFrancisco : sanMateo;
+  const fix = (port: typeof sanMateo, step = 0) => ({
     timestamp: now,
     coords: {
-      latitude: 37.5585 + step * .000068, longitude: -122.2711, accuracy: 5, speed: 1.5,
+      latitude: port.latitude + step * .000068, longitude: port.longitude, accuracy: 5, speed: 1.5,
       altitude: null, altitudeAccuracy: null, heading: null,
     },
   });
   jest.mocked(Location.requestForegroundPermissionsAsync).mockResolvedValueOnce({
     status: Location.PermissionStatus.GRANTED, granted: true, canAskAgain: true, expires: "never",
   });
-  jest.mocked(Location.getCurrentPositionAsync).mockResolvedValueOnce(fix());
+  jest.mocked(Location.getCurrentPositionAsync).mockResolvedValueOnce(fix(firstPort));
   jest.mocked(Location.watchPositionAsync).mockImplementationOnce(async (_options, callback) => {
     listener = callback;
     return { remove() {} };
@@ -1446,22 +1466,27 @@ if (releasePhase) test("Live order survives application process death", async ()
   }
 
   await press("Start live navigation");
-  await screen.findByText("Arrived in San Mateo");
+  await screen.findByText(wrongCountyRecovery ? "Arrived in San Francisco" : "Arrived in San Mateo");
   const walking = jest.mocked(Location.watchMotionActivityAsync).mock.calls.at(-1)![0];
   const activities = Object.fromEntries(["automotive", "cycling", "running", "walking", "stationary", "unknown"]
     .map((name) => [name, { detected: name === "walking", confidence: name === "walking" ? 2 : 0 }])) as Location.MotionActivityObject["activities"];
-  for (let step = 0; step <= 4; step++) {
-    now += 5_000;
-    await act(async () => {
-      walking({ activities, timestamp: now });
-      listener(fix(step));
-    });
+  async function qualify(port: typeof sanMateo) {
+    for (let step = 0; step <= 4; step++) {
+      now += 5_000;
+      await act(async () => {
+        walking({ activities, timestamp: now });
+        listener(fix(port, step));
+      });
+    }
   }
+  await qualify(firstPort);
   await tab("Station");
   if (releasePhase === "interrupt") {
-    await screen.findByRole("button", { name: /^Buy Ion Fuel,/ });
-    await fireEvent.changeText(screen.getByLabelText("Ion Fuel units"), "2");
-    await press(/^Buy Ion Fuel,/);
+    if (trade) {
+      await screen.findByRole("button", { name: /^Buy Ion Fuel,/ });
+      await fireEvent.changeText(screen.getByLabelText("Ion Fuel units"), "2");
+      await press(/^Buy Ion Fuel,/);
+    }
     await interrupted;
     process.stdout.write("WAYFARER_QA_ORDER_INTERRUPTED\n");
     await new Promise<void>(() => {});
@@ -1471,22 +1496,42 @@ if (releasePhase) test("Live order survives application process death", async ()
   const { encoded, before } = JSON.parse(readFileSync(interruptionFile, "utf8"));
   expect(entries[pendingKey]).toBe(encoded);
   const order = JSON.parse(encoded);
-  const oldQuote = before.markets[0].market.find((quote: { commodityId: string }) => quote.commodityId === "ion_fuel");
+  const oldQuote = before.markets[0]?.market.find((quote: { commodityId: string }) => quote.commodityId === "ion_fuel");
   online = true;
+  if (wrongCountyRecovery) {
+    await press("Reconnect to trade server");
+    await screen.findByText("An order is pending. Reconnect and retry it from the same port.");
+    expect(await AsyncStorage.getItem(pendingKey)).toBe(encoded);
+    expect(posts).toEqual([]);
+    expect(receiptIds).toEqual([order.id]);
+    expect(screen.getByText("Market encrypted")).toBeTruthy();
+    now += 31_000;
+    await qualify(sanMateo);
+    await screen.findByText("Arrived in San Mateo");
+    process.stdout.write(`Verified pending San Mateo ${command} stayed queued from San Francisco without a POST.\n`);
+  }
   await press("Reconnect to trade server");
-  await screen.findByText("Bought 2 × Ion Fuel at San Mateo");
-  expect(screen.getByText("Concourse · " + (before.player.credits - 2 * oldQuote.ask) + " CR available")).toBeTruthy();
-  expect(screen.getByText(new RegExp("^Stock " + (oldQuote.stock - 2) + " · In hold 2 ·"))).toBeTruthy();
-  expect(receiptIds).toEqual([order.id]);
+  if (trade) {
+    await screen.findByText("Bought 2 × Ion Fuel at San Mateo");
+    expect(screen.getByText("Concourse · " + (before.player.credits - 2 * oldQuote.ask) + " CR available")).toBeTruthy();
+    expect(screen.getByText(new RegExp("^Stock " + (oldQuote.stock - 2) + " · In hold 2 ·"))).toBeTruthy();
+  } else {
+    await screen.findByText("Concourse · " + before.player.credits + " CR available");
+    expect(screen.queryByText("Market encrypted")).toBeNull();
+  }
+  expect(receiptIds).toEqual(wrongCountyRecovery ? [order.id, order.id] : [order.id]);
   expect(posts).toEqual(committed ? [] : [encoded]);
   await waitFor(() => expect(entries[pendingKey]).toBeUndefined());
 
   const auth = { Authorization: "Bearer " + token };
   const receipt = await localRequest({ headers: { ...auth, "X-Wayfarer-Command": order.id } }).then((reply) => reply.json());
-  expect(receipt).toMatchObject({
-    applied: true, version: before.version + 1,
-    player: { credits: before.player.credits - 2 * oldQuote.ask, cargo: { ion_fuel: 2 } },
-  });
+  expect(receipt).toMatchObject({ applied: true, version: before.version + 1 });
+  if (trade) {
+    expect(receipt.player).toMatchObject({ credits: before.player.credits - 2 * oldQuote.ask, cargo: { ion_fuel: 2 } });
+  } else {
+    expect(receipt.player).toEqual(before.player);
+    expect(receipt.markets.map(({ id }: { id: string }) => id)).toEqual(["county:06081"]);
+  }
   const record = join(directory, createHash("sha256").update(token).digest("hex"));
   const savedRecord = readFileSync(record, "utf8");
   const replay = await localRequest({
@@ -1497,6 +1542,75 @@ if (releasePhase) test("Live order survives application process death", async ()
   expect(await replay.json()).toEqual(settled);
   expect(readFileSync(record, "utf8")).toBe(savedRecord);
   expect(JSON.parse(readFileSync(storageFile, "utf8"))).toEqual({ [sessionKey]: token });
+}, 40_000);
+
+if (releasePhase) test("Live vehicle cooldown survives application process death", async () => {
+  const directory = process.env.WAYFARER_QA_DIRECTORY!;
+  const disk = join(directory, "cooldown.txt");
+  const cooldown = new File(Paths.document, "live-vehicle-cooldown.v1");
+  const vehicleTime = 11_000_000;
+  const restarting = releasePhase === "recover";
+  if (restarting && existsSync(disk)) cooldown.write(readFileSync(disk, "utf8"));
+  const write = cooldown.write;
+  jest.spyOn(File.prototype, "write").mockImplementation(function (this: File, data, options) {
+    write.call(this, data, options);
+    if (this.uri === cooldown.uri) writeFileSync(disk, this.textSync());
+  });
+
+  let now = vehicleTime + (restarting ? 5_000 : 0);
+  jest.spyOn(Date, "now").mockImplementation(() => now);
+  const fix = (step = 0) => ({ timestamp: now, coords: {
+    latitude: 37.7599 + step * .000068, longitude: -122.4384, accuracy: 5, speed: 1.5,
+    altitude: null, altitudeAccuracy: null, heading: null,
+  } });
+  let position!: Location.LocationCallback;
+  let motion!: Location.MotionActivityCallback;
+  jest.mocked(Location.requestForegroundPermissionsAsync).mockResolvedValueOnce({ ...mockMotionGrant, status: Location.PermissionStatus.GRANTED });
+  jest.mocked(Location.getCurrentPositionAsync).mockResolvedValueOnce(fix());
+  jest.mocked(Location.watchPositionAsync).mockImplementationOnce(async (_options, callback) => {
+    position = callback;
+    return { remove() {} };
+  });
+  jest.mocked(Location.watchMotionActivityAsync).mockImplementationOnce(async (callback) => {
+    motion = callback;
+    return { remove() {} };
+  });
+  function activity(kind: "walking" | "automotive") {
+    const activities = Object.fromEntries(["automotive", "cycling", "running", "walking", "stationary", "unknown"]
+      .map((name) => [name, { detected: name === kind, confidence: name === kind ? 2 : 0 }])) as Location.MotionActivityObject["activities"];
+    motion({ activities, timestamp: now });
+  }
+  async function walk() {
+    for (let step = 0; step < 4; step++) {
+      now += 5_000;
+      await act(async () => { activity("walking"); position(fix(step)); });
+    }
+  }
+  downloaded.offline(false);
+  downloaded.restart();
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  await render(<RegisteredApp />);
+  await screen.findByRole("button", { name: "Start live navigation" });
+  await press("Start live navigation");
+  await screen.findByText("Arrived in San Francisco");
+  await screen.findByText("Walk inside this port to log a visit and unlock its market");
+  if (!restarting) {
+    await act(async () => activity("automotive"));
+    process.stdout.write("WAYFARER_QA_ORDER_INTERRUPTED\n");
+    await new Promise<void>(() => {});
+    return;
+  }
+
+  await tab("Station");
+  await walk();
+  expect(screen.getByText("Market encrypted")).toBeTruthy();
+  expect(await campaign("live")).toBeNull();
+  expect(readFileSync(disk, "utf8")).toBe(`${vehicleTime + 30_000}\n`);
+  // The first new fix must count immediately after the original deadline.
+  now = vehicleTime + 25_001;
+  await walk();
+  await screen.findByRole("button", { name: /^Buy Ion Fuel/ });
+  await waitFor(async () => expect((await campaign("live"))?.discoveredPortIds).toEqual(["county:06075"]));
 }, 40_000);
 
 (nationalAtlas ? test : test.skip)("registered Live Compass opens a real bundled port on first launch offline", async () => {

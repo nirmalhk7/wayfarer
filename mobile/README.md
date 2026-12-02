@@ -14,10 +14,11 @@ fix must have accuracy within 25 m and a known speed at or below 2.5 m/s.
 Fixes and motion reports expire after 10 and 15 seconds, respectively.
 Vehicle or cycling detection, measured speed above 2.5 m/s, or equivalent
 accuracy-adjusted displacement clears the check and waits 30 seconds to
-start again. A stationary report can keep a qualified market open for up
-to two minutes after its last qualifying walking report, while eligible
-fixes and motion reports stay fresh in the same port. An unknown or stale
-signal clears the check. Motion and GPS fixes stay in foreground memory.
+start again, including after an app restart. A stationary report can keep a
+qualified market open for up to two minutes after its last qualifying walking
+report, while eligible fixes and motion reports stay fresh in the same port.
+An unknown or stale signal clears the check. Motion and GPS fixes stay in
+foreground memory. Only the vehicle cooldown deadline is saved across restarts.
 Existing visits and campaign progress are preserved.
 
 Android opens directly to Live. Start navigation to permit foreground

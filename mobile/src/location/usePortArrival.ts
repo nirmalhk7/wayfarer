@@ -6,6 +6,7 @@ import type { Coordinates } from "../game/engine";
 import { atlas } from "../atlas/download";
 import { resolvePort, tileKey, type AtlasPort, type AtlasTile } from "../atlas/geometry";
 import { observationQuality, FIX_MAX_AGE_MS } from "../territories/subdivisions";
+import { readVehicleCooldown, writeVehicleCooldown } from "./vehicleCooldown";
 import { createWalkingVisit } from "./walkingVisit";
 
 const waiting = "Waiting for a fresh location fix";
@@ -24,6 +25,8 @@ export function usePortArrival(enabled: boolean, attempt: number) {
   const [presence, setPresence] = useState(paused);
   const current = useRef(paused);
   const [motion, setMotion] = useState("Walking detection is off");
+  const [walking] = useState(() => createWalkingVisit(writeVehicleCooldown));
+  const restoredCooldown = useRef(false);
 
   useEffect(() => {
     if (!enabled) {
@@ -37,7 +40,6 @@ export function usePortArrival(enabled: boolean, attempt: number) {
     let prompt = true;
     let lastTimestamp = -Infinity;
     let observations = 0;
-    const walking = createWalkingVisit();
     let motionWatcher: Location.LocationSubscription | undefined;
     let visitExpiry: ReturnType<typeof setTimeout> | undefined;
     let watcher: Location.LocationSubscription | undefined;
@@ -75,6 +77,10 @@ export function usePortArrival(enabled: boolean, attempt: number) {
       const id = ++run;
       const request = prompt;
       prompt = false;
+      if (!restoredCooldown.current) {
+        walking.restoreVehiclePause(readVehicleCooldown(Date.now()));
+        restoredCooldown.current = true;
+      }
       publish({ ...paused, status: waiting });
       setMotion("Checking walking detection");
       async function startMotion() {
@@ -198,12 +204,14 @@ export function usePortArrival(enabled: boolean, attempt: number) {
       removed = true;
       watcher?.remove();
       motionWatcher?.remove();
+      // Discard the old samples while keeping any active vehicle cooldown.
+      walking.suspend();
       clearTimeout(expiry);
       clearTimeout(visitExpiry);
       current.current = paused;
       appState.remove();
     };
-  }, [enabled, attempt]);
+  }, [enabled, attempt, walking]);
 
   const fresh = enabled && Date.now() < presence.validUntil;
   return {

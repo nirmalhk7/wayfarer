@@ -26,14 +26,14 @@ async function withBackend(directory, run) {
   }
 }
 
-async function runApp(directory, origin, fault, phase) {
+async function runApp(directory, origin, command, fault, phase) {
   const app = spawn(process.execPath, [
     "node_modules/jest/bin/jest.js", "--runInBand", "--verbose=false", "--runTestsByPath", "tests/entry-point-career.test.tsx",
-    "--testNamePattern=Live order survives application process death",
+    "--testNamePattern=Live " + (command === "cooldown" ? "vehicle cooldown" : "order") + " survives application process death",
   ], {
     cwd: mobile, stdio: ["ignore", "pipe", "inherit"],
     env: { ...process.env, CI: "1", EXPO_OFFLINE: "1", EXPO_PUBLIC_WAYFARER_TRADE_URL: origin,
-      WAYFARER_QA_DIRECTORY: directory, WAYFARER_QA_FAULT: fault, WAYFARER_QA_PHASE: phase },
+      WAYFARER_QA_DIRECTORY: directory, WAYFARER_QA_COMMAND: command, WAYFARER_QA_FAULT: fault, WAYFARER_QA_PHASE: phase },
   });
   const output = createInterface({ input: app.stdout });
   let interrupted = false;
@@ -54,13 +54,22 @@ async function runApp(directory, origin, fault, phase) {
   }
 }
 
-for (const fault of ["before-commit", "after-commit"]) {
+for (const [command, fault] of [["trade", "before-commit"], ["trade", "after-commit"], ["arrive", "before-commit"]]) {
   const directory = await mkdtemp(join(tmpdir(), "wayfarer-release-qa-"));
   try {
-    await withBackend(directory, (origin) => runApp(directory, origin, fault, "interrupt"));
-    await withBackend(directory, (origin) => runApp(directory, origin, fault, "recover"));
-    console.log("Passed Live process death " + fault + " with a restarted local backend");
+    await withBackend(directory, (origin) => runApp(directory, origin, command, fault, "interrupt"));
+    await withBackend(directory, (origin) => runApp(directory, origin, command, fault, "recover"));
+    console.log(`Passed Live ${command} process death ${fault} with a restarted local backend`);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+}
+
+const cooldownDirectory = await mkdtemp(join(tmpdir(), "wayfarer-live-cooldown-"));
+try {
+  await runApp(cooldownDirectory, "", "cooldown", "after-vehicle", "interrupt");
+  await runApp(cooldownDirectory, "", "cooldown", "after-vehicle", "recover");
+  console.log("Passed Live vehicle cooldown after application process death");
+} finally {
+  await rm(cooldownDirectory, { recursive: true, force: true });
 }
