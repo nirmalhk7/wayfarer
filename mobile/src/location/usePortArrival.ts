@@ -11,6 +11,7 @@ import { createWalkingVisit } from "./walkingVisit";
 const waiting = "Waiting for a fresh location fix";
 export const LOCATION_DENIED = "Location permission denied";
 export const LOCATION_DISABLED = "Android location is off";
+export const MOTION_DENIED = "Allow Physical activity to log visits and trade";
 type Presence = { visitUntil?: number; port: AtlasPort | null; validUntil: number; status: string; position?: Coordinates; tile?: AtlasTile };
 const paused: Presence = { port: null, validUntil: 0, status: "Live navigation paused" };
 const status = {
@@ -89,7 +90,7 @@ export function usePortArrival(enabled: boolean, attempt: number) {
             ? await Location.requestMotionActivityPermissionsAsync()
             : await Location.getMotionActivityPermissionsAsync();
           if (removed || id !== run) return;
-          if (!permission.granted) { setMotion("Allow Physical activity to log visits and trade"); return; }
+          if (!permission.granted) { setMotion(MOTION_DENIED); return; }
           const subscription = await Location.watchMotionActivityAsync(({ activities, timestamp }) => {
             if (removed || id !== run) return;
             const kind = activities.automotive.detected || activities.cycling.detected ? "vehicle"

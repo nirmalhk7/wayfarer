@@ -42,7 +42,7 @@ import {
   formatDistance,
   rumorSummary,
 } from "./src/game/presentation";
-import { LOCATION_DISABLED, LOCATION_DENIED, usePortArrival } from "./src/location/usePortArrival";
+import { LOCATION_DISABLED, LOCATION_DENIED, MOTION_DENIED, usePortArrival } from "./src/location/usePortArrival";
 import { stopLegacyPointTasks } from "./src/location/retiredPointTasks";
 import { createCountyCampaign, recordCountyVisit } from "./src/game/countyCampaign";
 import { atlas } from "./src/atlas/download";
@@ -398,8 +398,8 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
   const resetInProgress = useRef(false);
   const emptyTrainingSave = useRef<GameState | null>(null);
   const locationStatus = liveRequested || liveStartAttempt > 0 ? live.presence.status : "Location not active";
-  const locationSettings = locationStatus === LOCATION_DISABLED || locationStatus === LOCATION_DENIED
-    || live.motion === "Allow Physical activity to log visits and trade";
+  const motionDenied = liveRequested && live.motion === MOTION_DENIED;
+  const locationSettings = locationStatus === LOCATION_DISABLED || locationStatus === LOCATION_DENIED || motionDenied;
   const [notice, setNotice] = useState("WELCOME, CAPTAIN");
   const campaignsRef = useRef(campaigns);
   // Live visits and orders share the latest in-memory state between renders.
@@ -971,7 +971,9 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
               status={"Concourse · " + game.player.credits + " CR available"} />
               : mode === "live" && <FlightScene vista="market-locked" title={livePort?.name ?? "Live market"}
                 status="Market encrypted">
-                <Text style={styles.emptyCopy}>Walk inside a Live port to unlock its market.</Text>
+                <Text style={styles.emptyCopy}>{motionDenied ? MOTION_DENIED : "Walk inside a Live port to unlock its market."}</Text>
+                {motionDenied && <Button label="Open Android settings" tone="ghost"
+                  onPress={() => { void openLocationSettings(); }} />}
                 <Button label="Return to bridge" onPress={() => setTab("bridge")} tone="ghost" />
               </FlightScene>}
             <View style={styles.pageBody}>

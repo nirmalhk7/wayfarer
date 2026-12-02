@@ -606,6 +606,51 @@ test("the Training harness fulfils the local contract once across failed save, r
   expect(animated.mock.calls.some(([, config]) => config.duration === 270)).toBe(false);
 });
 
+test("Station explains denied motion and opens settings without unlocking trade", async () => {
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const motionWatches = jest.mocked(Location.watchMotionActivityAsync).mock.calls.length;
+  const settings = jest.spyOn(Linking, "openSettings").mockResolvedValue(undefined);
+  let onAppState: ((state: typeof AppState.currentState) => void) | undefined;
+  jest.spyOn(AppState, "addEventListener").mockImplementation((event, listener) => {
+    if (event === "change") onAppState = listener;
+    return { remove: jest.fn() };
+  });
+  const fix = () => ({
+    coords: { latitude: 37.5585, longitude: -122.2711, accuracy: 5,
+      altitude: null, altitudeAccuracy: null, speed: 0, heading: null },
+    timestamp: Date.now(),
+  });
+  jest.mocked(Location.requestForegroundPermissionsAsync).mockResolvedValueOnce({ ...mockMotionGrant, status: Location.PermissionStatus.GRANTED });
+  for (let n = 0; n < 2; n++) {
+    jest.mocked(Location.getCurrentPositionAsync).mockImplementationOnce(async () => fix());
+    jest.mocked(Location.watchPositionAsync).mockResolvedValueOnce({ remove: jest.fn() });
+  }
+  jest.mocked(Location.requestMotionActivityPermissionsAsync).mockResolvedValueOnce({
+    ...mockMotionGrant, granted: false, status: Location.PermissionStatus.DENIED, canAskAgain: false,
+  });
+  await render(<RegisteredApp />);
+  await screen.findByRole("button", { name: "Start live navigation" });
+  await press("Start live navigation");
+  await screen.findByText("Arrived in San Mateo");
+  await screen.findByText("Allow Physical activity to log visits and trade");
+  await tab("Station");
+  expect(screen.getByText("Allow Physical activity to log visits and trade")).toBeTruthy();
+  expect(screen.queryByText("Walk inside a Live port to unlock its market.")).toBeNull();
+  await press("Open Android settings");
+  expect(settings).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("button", { name: /^Buy/ })).toBeNull();
+  expect(await campaign("live")).toBeNull();
+
+  // Returning from Settings with motion permission still requires a walk.
+  await act(async () => onAppState!("background"));
+  await act(async () => onAppState!("active"));
+  await waitFor(() => expect(Location.watchMotionActivityAsync).toHaveBeenCalledTimes(motionWatches + 1));
+  expect(screen.getByText("Walk inside a Live port to unlock its market.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Open Android settings" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Buy/ })).toBeNull();
+  expect(await campaign("live")).toBeNull();
+});
+
 test("Training starts without permission and an explicit denied Live start preserves a Training berth", async () => {
   const RegisteredApp = TrainingTestApp;
   const permissionCalls = jest.mocked(Location.requestForegroundPermissionsAsync).mock.calls.length;
