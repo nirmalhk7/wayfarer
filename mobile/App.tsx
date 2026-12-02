@@ -126,7 +126,8 @@ function Button({
         pressed && !disabled && styles.buttonPressed,
       ]}
     >
-      <Text style={[styles.buttonLabel, (tone === "lime" || tone === "danger") && !disabled && styles.buttonLabelDark]}>{label}</Text>
+      <Text style={[styles.buttonLabel, disabled ? styles.buttonLabelDisabled
+        : tone !== "ghost" && styles.buttonLabelDark]}>{label}</Text>
     </Pressable>
   );
 }
@@ -191,6 +192,8 @@ function MarketRow({ quote, game, onOrder, disabled }: {
             maxLength={12}
             onChangeText={setUnits}
             selectTextOnFocus
+            selectionColor={COLORS.frame}
+            cursorColor={COLORS.signal}
             style={styles.orderQuantity}
             value={units}
           />
@@ -762,9 +765,13 @@ function Wayfarer() {
       <StatusBar style="light" />
       <View style={styles.appHeader}>
         <Text style={styles.appTitle}>WAYFARER</Text>
-        <Text style={styles.gpsText}>
-          {mode === "training" ? "Training" : locationStatus}
-        </Text>
+        <View style={styles.linkStatus}>
+          <View style={[styles.linkLight, (mode === "training" || livePort) && styles.linkReady]}
+            accessibilityElementsHidden importantForAccessibility="no" />
+          <Text style={styles.gpsText}>
+            {mode === "training" ? "Training" : locationStatus}
+          </Text>
+        </View>
       </View>
       <ScrollView
         key={tab}
@@ -779,7 +786,9 @@ function Wayfarer() {
               callsign={mode === "training" ? selectedPort.callsign : undefined}
               title={mode === "live" ? livePort?.name ?? "Live ports" : placeName(selectedPort.name)}
               status={mode === "live"
-                ? livePort ? "Current port" : "Travel and trade"
+                ? livePort
+                  ? safeContact ? "Current port · Encounter pending" : berthed ? "Current port · Market open" : "Current port · Market locked"
+                  : "Travel and trade"
                 : [selectedPort.callsign, trainingPlace ? placeName(trainingPlace) : null, berthed ? "Docked" : "Approach · " + formatDistance(selectedDistance)]
                   .filter(Boolean).join(" · ")}
             >
@@ -878,8 +887,13 @@ function Wayfarer() {
 
         {tab === "market" && (
           <>
-            {dockedPort && <FlightScene vista="market" title={placeName(dockedPort.name)}
-              status={"Concourse · " + game.player.credits + " CR available"} />}
+            {dockedPort ? <FlightScene vista="market" title={placeName(dockedPort.name)}
+              status={"Concourse · " + game.player.credits + " CR available"} />
+              : mode === "live" && <FlightScene vista="market-locked" title={livePort?.name ?? "Live market"}
+                status="Market encrypted">
+                <Text style={styles.emptyCopy}>Walk inside a Live port to unlock its market.</Text>
+                <Button label="Return to bridge" onPress={() => setTab("bridge")} tone="ghost" />
+              </FlightScene>}
             <View style={styles.pageBody}>
               {networkLive && <View style={styles.receipt}>
                 <Text style={styles.receiptLine}>{remote.status || (remote.busy ? "Contacting the trade server…"
@@ -899,13 +913,13 @@ function Wayfarer() {
                     tone={mode === "live" || stationPanel === "trade" ? "lime" : "ghost"}
                     onPress={() => setStationPanel("trade")} />
                 </View>
-              ) : (
-                <>
-                  <SectionHeader title={mode === "training" ? "Contract log" : "Live market"} />
+              ) : mode === "training" && (
+                <View style={styles.lockedContract}>
+                  <SectionHeader title="Contract log" />
                   <Text style={styles.emptyTitle}>Market encrypted</Text>
-                  <Text style={styles.emptyCopy}>{mode === "training" ? "Complete simulated docking qualification to access prices." : "Walk inside a Live port to unlock its market."}</Text>
+                  <Text style={styles.emptyCopy}>Complete simulated docking qualification to access prices.</Text>
                   <Button label="Return to bridge" onPress={() => setTab("bridge")} tone="ghost" />
-                </>
+                </View>
               )}
               {mode === "training" && (!dockedPort || stationPanel === "contracts") && (
                 <CargoContract game={game} dockedPortId={dockedPort?.id} saving={trainingSaving}
@@ -1009,7 +1023,7 @@ function Wayfarer() {
               setTab(key);
               void Haptics.selectionAsync();
             }}
-            style={[styles.tab, tab === key && styles.tabActive]}>
+            style={({ pressed }) => [styles.tab, tab === key && styles.tabActive, pressed && styles.tabPressed]}>
             <Text style={[styles.tabLabel, tab === key && styles.tabTextActive]}>{label}</Text>
           </Pressable>
         ))}
@@ -1039,7 +1053,7 @@ function Wayfarer() {
 }
 
 const styles = StyleSheet.create({
-  pageBody: { paddingHorizontal: 20, gap: 4 },
+  pageBody: { paddingHorizontal: 20, gap: 6 },
   counterChoices: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 13 },
   scroll: { flex: 1 },
   stowage: { flexDirection: "row", flexWrap: "wrap", gap: 5, marginBottom: 16 },
@@ -1058,15 +1072,18 @@ const styles = StyleSheet.create({
   bootSpinner: { marginTop: 54 },
   bootStatus: { color: COLORS.accent, fontSize: 10, letterSpacing: 1.5, marginTop: 16 },
   appHeader: { width: "100%", maxWidth: 680, alignSelf: "center", minHeight: 50, flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 7, paddingHorizontal: 20, paddingVertical: 9 },
-  appTitle: { color: COLORS.text, fontSize: 19, letterSpacing: 2.2, fontWeight: "900" },
+  appTitle: { color: COLORS.text, fontSize: 20, letterSpacing: 2.2, fontWeight: "900" },
+  linkStatus: { flexDirection: "row", alignItems: "center", flexShrink: 1, gap: 7 },
+  linkLight: { width: 6, height: 6, borderRadius: 3, borderWidth: 1, borderColor: COLORS.signal },
+  linkReady: { backgroundColor: COLORS.signal },
   gpsText: { color: COLORS.signal, flexShrink: 1, fontSize: 13, fontWeight: "700" },
   statusBar: { flexDirection: "row", flexWrap: "wrap", borderBottomWidth: 1, borderColor: COLORS.line, marginBottom: 12 },
   stat: { flex: 1, minWidth: 86, paddingVertical: 8, paddingRight: 9 },
   statLabel: { color: COLORS.muted, fontSize: 12 },
   statValue: { color: COLORS.text, fontSize: 18, fontVariant: ["tabular-nums"], fontWeight: "800", marginTop: 3 },
   warning: { color: COLORS.alert },
-  noticeBar: { paddingHorizontal: 20, paddingVertical: 8, borderTopWidth: 1, borderColor: COLORS.line },
-  noticeText: { color: COLORS.signal, fontSize: 12, lineHeight: 17 },
+  noticeBar: { paddingHorizontal: 20, paddingVertical: 8, borderTopWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.deep },
+  noticeText: { color: COLORS.signal, fontSize: 12, fontWeight: "600" },
   testContentNoticeText: { color: COLORS.text, fontSize: 12, lineHeight: 18 },
   scrollContent: { width: "100%", maxWidth: 680, alignSelf: "center", paddingBottom: 22 },
   sectionTitle: { color: COLORS.text, fontFamily: "serif", fontSize: 25, fontWeight: "700", marginTop: 8, marginBottom: 8 },
@@ -1084,24 +1101,28 @@ const styles = StyleSheet.create({
   button: { minHeight: 50, borderRadius: 8, borderWidth: 1, borderColor: COLORS.accent, backgroundColor: COLORS.accent, alignItems: "center", justifyContent: "center", paddingHorizontal: 14, paddingVertical: 8, marginTop: 8 },
   buttonCompact: { minHeight: 48, paddingHorizontal: 10, marginTop: 0 },
   buttonLime: { backgroundColor: COLORS.accent },
-  buttonGhost: { backgroundColor: "transparent", borderColor: COLORS.line },
+  buttonGhost: { backgroundColor: "transparent", borderColor: COLORS.frame },
   buttonDanger: { backgroundColor: COLORS.alert, borderColor: COLORS.alert },
-  buttonDisabled: { backgroundColor: "transparent", borderColor: COLORS.line, opacity: .78 },
+  buttonDisabled: { backgroundColor: "transparent", borderColor: COLORS.line },
   buttonPressed: { opacity: .82 },
   buttonLabel: { color: COLORS.text, fontSize: 14, fontWeight: "700", textAlign: "center" },
   buttonLabelDark: { color: COLORS.void },
+  buttonLabelDisabled: { color: COLORS.muted },
   newsRow: { minHeight: 61, flexDirection: "row", alignItems: "center", borderTopWidth: 1, borderColor: COLORS.line, gap: 11 },
-  emptyTitle: { color: COLORS.text, fontSize: 20, fontWeight: "800" },
-  emptyCopy: { color: COLORS.muted, fontSize: 14, lineHeight: 20, marginTop: 6 },
+  lockedContract: { borderBottomWidth: 1, borderColor: COLORS.line, paddingVertical: 10, marginBottom: 12, gap: 4 },
+  emptyTitle: { color: COLORS.accent, fontSize: 19, fontWeight: "800" },
+  emptyCopy: { color: COLORS.muted, fontSize: 14, marginTop: 3 },
   marketPanel: { paddingBottom: 10 },
-  marketRow: { borderTopWidth: 1, borderColor: COLORS.line, gap: 8, paddingVertical: 12 },
-  commodityIdentity: { flex: 1.25, flexDirection: "row", alignItems: "center", gap: 8 },
-  commodityBadge: { width: 30, height: 30, borderWidth: 1, borderColor: COLORS.line, alignItems: "center", justifyContent: "center" },
-  commodityBadgeText: { color: COLORS.accent, fontSize: 8, fontWeight: "900" },
+  marketRow: { borderTopWidth: 1, borderColor: COLORS.line, gap: 10, paddingVertical: 14 },
+  commodityIdentity: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
+  commodityBadge: { minWidth: 38, minHeight: 34, paddingHorizontal: 5, paddingVertical: 4, borderWidth: 1, borderColor: COLORS.frame,
+    borderRadius: 4, backgroundColor: COLORS.deep, alignItems: "center", justifyContent: "center" },
+  commodityBadgeText: { color: COLORS.accent, fontSize: 10, fontFamily: "monospace", fontWeight: "700" },
   commodityName: { color: COLORS.text, fontSize: 14, fontWeight: "800" },
   commodityMeta: { color: COLORS.muted, fontSize: 12, marginTop: 4 },
   tradeButtons: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-end", gap: 8 },
-  orderQuantity: { minWidth: 54, minHeight: 48, color: COLORS.text, borderWidth: 1, borderColor: COLORS.line, paddingHorizontal: 8 },
+  orderQuantity: { minWidth: 54, minHeight: 48, color: COLORS.text, backgroundColor: COLORS.deep, borderWidth: 1,
+    borderColor: COLORS.frame, borderRadius: 6, paddingHorizontal: 8, fontFamily: "monospace" },
   receipt: { gap: 7, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.panel },
   receiptTitle: { color: COLORS.text, fontSize: 16, fontWeight: "800" },
   receiptLine: { color: COLORS.muted, fontSize: 13, lineHeight: 19 },
@@ -1113,9 +1134,11 @@ const styles = StyleSheet.create({
   upgradeCard: { borderTopWidth: 1, borderColor: COLORS.line, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 10 },
   upgradeTitle: { color: COLORS.text, fontSize: 13, fontWeight: "800" },
   upgradeCopy: { color: COLORS.muted, fontSize: 12, marginTop: 5 },
-  tabBar: { minHeight: 56, flexDirection: "row", borderTopWidth: 1, borderColor: COLORS.line, gap: 8, paddingHorizontal: 8 },
-  tab: { flex: 1, minHeight: 48, paddingVertical: 8, alignItems: "center", justifyContent: "center", borderTopWidth: 2, borderTopColor: "transparent" },
+  tabBar: { minHeight: 54, flexDirection: "row", borderTopWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.deep, paddingHorizontal: 8 },
+  tab: { flex: 1, minHeight: 48, paddingVertical: 8, paddingHorizontal: 2, alignItems: "center",
+    justifyContent: "center", borderTopWidth: 2, borderTopColor: "transparent" },
   tabActive: { borderTopColor: COLORS.accent, backgroundColor: COLORS.panel },
+  tabPressed: { backgroundColor: COLORS.panelLift },
   tabLabel: { color: COLORS.muted, fontSize: 13, textAlign: "center", fontWeight: "700" },
   tabTextActive: { color: COLORS.accent },
   modalScrim: { flexGrow: 1, justifyContent: "center", padding: 22, backgroundColor: "rgba(0,0,0,.78)" },
