@@ -76,8 +76,12 @@ export function ringLocation(ring: Point[], position: Coordinates, safeDistance:
   const north = latitude + height;
   let inside = false;
   for (let index = 1; index < ring.length; index++) {
-    const [ax, ay] = ring[index - 1];
-    const [bx, by] = ring[index];
+    const a = ring[index - 1];
+    const b = ring[index];
+    const ax = a[0];
+    const ay = a[1];
+    const bx = b[0];
+    const by = b[1];
     const crosses = (ay > latitude) !== (by > latitude);
     const near = !((ay < south && by < south) || (ay > north && by > north)
       || (ax < west && bx < west) || (ax > east && bx > east));

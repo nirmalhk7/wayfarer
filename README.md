@@ -1,6 +1,6 @@
 # Wayfarer
 
-Wayfarer is an Android space-trading game. Every county or county equivalent in the 50 states and D.C. is a Live port. A confirmed crossing updates the Compass. Walking in the new port logs a visit and unlocks its market. GitHub APK previews include the nationwide atlas so Android can locate ports offline. Training runs offline with its own contracts, markets and saves.
+Wayfarer is an Android space-trading game. Every county or county equivalent in the 50 states and D.C. is a Live port. A confirmed crossing updates the Compass. Walking in the new port logs a visit and unlocks its market. GitHub APK previews include the nationwide atlas so Android can locate ports offline. Android opens directly to the Live campaign and asks for location when you start navigation.
 
 ## Run locally
 

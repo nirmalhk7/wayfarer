@@ -27,7 +27,7 @@ const DESTINATIONS: Record<string, ImageSourcePropType> = {
   "KPL-08": require("../../assets/vistas/kpl.png"),
 };
 
-type Vista = "flight" | "docked" | "market" | "cargo";
+type Vista = "flight" | "docked" | "market" | "market-locked" | "cargo";
 
 export function FlightScene({ vista, callsign, title, status, children }: {
   vista: Vista;
@@ -36,16 +36,17 @@ export function FlightScene({ vista, callsign, title, status, children }: {
   status: string;
   children?: ReactNode;
 }) {
-  const { height, width, fontScale } = useWindowDimensions();
+  const { height, width } = useWindowDimensions();
   const fade = useAnimatedValue(1);
   // Until Android reports the preference, use a static cut.
   const [animate, setAnimate] = useState(false);
+  const locked = vista === "market-locked";
+  const interior = vista === "market" || locked || vista === "cargo";
   const source = vista === "flight" ? DESTINATIONS[callsign ?? ""] ?? DESTINATIONS["WFR-00"]
-    : vista === "cargo" ? CARGO : vista === "market" ? MARKET : HANGAR;
-  const interior = vista === "market" || vista === "cargo";
-  const sceneHeight = interior ? Math.min(310, Math.max(190, height * 0.31))
-    : Math.min(550, Math.max(235, height * 0.54));
-  const titleSize = Math.min(48, Math.max(29, width * 0.106));
+    : vista === "cargo" ? CARGO : interior ? MARKET : HANGAR;
+  const sceneHeight = interior ? Math.min(218, Math.max(124, height * 0.23))
+    : Math.min(384, Math.max(186, height * 0.39));
+  const titleSize = Math.min(48, Math.max(30, width * 0.096));
 
   useEffect(() => {
     let active = true;
@@ -67,10 +68,10 @@ export function FlightScene({ vista, callsign, title, status, children }: {
       return;
     }
     // Fade in the picture only. The current port and controls remain readable.
-    fade.setValue(0.6);
+    fade.setValue(0.78);
     const transition = Animated.timing(fade, {
       toValue: 1,
-      duration: 270,
+      duration: 210,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     });
@@ -85,12 +86,13 @@ export function FlightScene({ vista, callsign, title, status, children }: {
         <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: fade }]}>
           <ImageBackground resizeMode="cover" source={source} style={styles.art} />
         </Animated.View>
+        {locked && <View pointerEvents="none" style={styles.lockedGlass} />}
         <View style={[styles.corner, styles.upperLeft]} />
         <View style={[styles.corner, styles.upperRight]} />
       </View>
-      <View style={[styles.caption, fontScale <= 1.3 && styles.captionOverlap]}>
+      <View style={styles.caption}>
         <Text accessibilityRole="header" style={[styles.title, { fontSize: titleSize }]}>{title}</Text>
-        <Text style={styles.status} accessibilityLiveRegion="polite">{status}</Text>
+        <Text style={[styles.status, locked && styles.lockedStatus]} accessibilityLiveRegion="polite">{status}</Text>
         {children}
       </View>
     </View>
@@ -98,14 +100,17 @@ export function FlightScene({ vista, callsign, title, status, children }: {
 }
 
 const styles = StyleSheet.create({
-  scene: { backgroundColor: COLORS.void },
-  artWindow: { overflow: "hidden" },
+  scene: { backgroundColor: COLORS.void, paddingTop: 8, paddingHorizontal: 20 },
+  artWindow: { overflow: "hidden", backgroundColor: COLORS.deep, borderWidth: 1, borderColor: COLORS.frame,
+    borderTopLeftRadius: 14, borderTopRightRadius: 14 },
   art: { flex: 1, alignSelf: "stretch" },
-  corner: { position: "absolute", top: 20, width: 18, height: 18, borderTopWidth: 1, borderColor: "#c4b8b580" },
-  upperLeft: { left: 20, borderLeftWidth: 1 },
-  upperRight: { right: 20, borderRightWidth: 1 },
-  caption: { paddingTop: 9, paddingHorizontal: 21, paddingBottom: 14, gap: 6, backgroundColor: COLORS.void },
-  captionOverlap: { marginTop: -40 },
+  corner: { position: "absolute", top: 12, width: 12, height: 12, borderTopWidth: 1, borderColor: "#fff0dcb3" },
+  upperLeft: { left: 12, borderLeftWidth: 1 },
+  upperRight: { right: 12, borderRightWidth: 1 },
+  caption: { paddingTop: 12, paddingHorizontal: 12, paddingBottom: 14, gap: 5, backgroundColor: COLORS.panel,
+    borderColor: COLORS.frame, borderWidth: 1, borderTopWidth: 0, borderBottomLeftRadius: 14, borderBottomRightRadius: 14, marginBottom: 12 },
   title: { color: COLORS.text, fontFamily: "serif", fontWeight: "700", letterSpacing: -0.9 },
-  status: { color: COLORS.accent, fontSize: 13, fontWeight: "700", lineHeight: 19 },
+  status: { color: COLORS.signal, fontSize: 13, fontWeight: "700" },
+  lockedStatus: { color: COLORS.accent },
+  lockedGlass: { ...StyleSheet.absoluteFill, backgroundColor: "#1013216b" },
 });
