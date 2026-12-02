@@ -1,6 +1,8 @@
 set -euo pipefail
+test "${EXPO_PUBLIC_WAYFARER_TRADE_URL:?}" = http://127.0.0.1:48937
 test -c /dev/kvm
 sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -print -quit)
+test -x "$sdkmanager"
 (set +o pipefail; yes | "$sdkmanager" --licenses) >/dev/null
 "$sdkmanager" 'platform-tools' 'emulator' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'system-images;android-34;google_apis;x86_64' > "$RUNNER_TEMP/wayfarer-sdk.log" 2>&1 || { tail -60 "$RUNNER_TEMP/wayfarer-sdk.log"; exit 1; }
 npm ci --prefix mobile --no-audit --no-fund
@@ -19,7 +21,16 @@ from pathlib import Path
 p = Path("android/app/build.gradle")
 s = p.read_text()
 assert s.count("react {") == 1
-p.write_text(s.replace("react {", "react {\n    debuggableVariants = []", 1))
+p.write_text(s.replace("react {", "react {\n    debuggableVariants = []", 1) + """
+
+// The installed QA variant bundles its JS and keeps the existing dev-only loopback allowlist.
+gradle.projectsEvaluated {
+    tasks.named("createBundleDebugJsAndAssets", com.facebook.react.tasks.BundleHermesCTask).configure {
+        devEnabled.set(true)
+        doFirst { assert devEnabled.get() }
+    }
+}
+""")
 app = Path("android/app/src/main/java/com/nirmalhk7/wayfarer/MainApplication.kt")
 source = app.read_text()
 marker = "      context = applicationContext,"

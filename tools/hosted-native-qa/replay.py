@@ -12,6 +12,7 @@ from uuid import uuid4
 from xml.etree import ElementTree
 
 PACKAGE = "com.nirmalhk7.wayfarer"
+ADB = Path(os.environ["ANDROID_HOME"]) / "platform-tools" / "adb"
 FIXTURE = "files/wayfarer-qa-sensors.json"
 URL = "http://127.0.0.1:48937"
 A = ("county:06081", 37.5585, -122.2711)
@@ -20,7 +21,7 @@ C = "county:53033"
 
 
 def adb(*args, data=None, timeout=35):
-    return subprocess.run(["adb", *args], input=data, capture_output=True, check=True, timeout=timeout).stdout
+    return subprocess.run([ADB, *args], input=data, capture_output=True, check=True, timeout=timeout).stdout
 
 
 def shell(*args, data=None):
@@ -104,6 +105,8 @@ def qualified(auth, port):
 
 def main(apk, token_file, evidence):
     assert os.environ.get("ANDROID_SERIAL") == "emulator-5554"
+    assert os.environ.get("EXPO_PUBLIC_WAYFARER_TRADE_URL") == URL
+    assert ADB.is_file() and os.access(ADB, os.X_OK)
     adb("wait-for-device", timeout=180)
     wait(lambda: shell("getprop", "sys.boot_completed") == "1", "Android boot", 180)
     assert shell("getprop", "ro.kernel.qemu") == "1"
@@ -120,6 +123,9 @@ def main(apk, token_file, evidence):
          "guest external networking disabled")
     assert urlopen(URL + "/qa-ready", timeout=8).read() == b"ready"
     adb("reverse", "tcp:48937", "tcp:48937")
+    response = shell("printf 'GET /qa-ready HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' | toybox nc -w 5 127.0.0.1 48937")
+    assert "HTTP/1.1 200" in response and response.endswith("ready"), "Android loopback probe failed"
+    print("PASS emulator boot, guest offline, and ADB loopback backend reachable")
     with apk.open("rb") as source:
         print("QA APK SHA-256", hashlib.file_digest(source, "sha256").hexdigest())
     assert b"Success" in adb("install", apk, timeout=150)
@@ -181,7 +187,7 @@ def main(apk, token_file, evidence):
     assert quote(sold, B)["stock"] == quote(before, B)["stock"] + 1
     print("PASS explicit sell retry settled exactly once")
     shell("am", "force-stop", PACKAGE)
-    assert not subprocess.run(["adb", "shell", "pidof", PACKAGE], capture_output=True, check=False).stdout.strip()
+    assert not subprocess.run([ADB, "shell", "pidof", PACKAGE], capture_output=True, check=False).stdout.strip()
     launch()
     find("Start live navigation")
     tap("Hold")

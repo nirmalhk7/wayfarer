@@ -20,13 +20,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - name: Verify the immutable product and QA-only overlay
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = b1e86dd281f06a0c345b43d2d8e358006a9304ee
-          test "$(git rev-parse HEAD^^{tree})" = 3a336d8d7fe83405973a1c41dc04207d8a9f5fa6
-          if git diff --name-only HEAD^ HEAD | grep -Ev '^(\.github/workflows/android-release-qa\.yml|(backend/)?vercel\.json|tools/hosted-native-qa/[^/]+)$'; then exit 1; fi
+          product=b1e86dd281f06a0c345b43d2d8e358006a9304ee
+          git merge-base --is-ancestor "$product" HEAD
+          test "$(git rev-parse "$product^{tree}")" = 3a336d8d7fe83405973a1c41dc04207d8a9f5fa6
+          if git diff --name-only "$product" HEAD | grep -Ev '^(\.github/workflows/android-release-qa\.yml|(backend/)?vercel\.json|tools/hosted-native-qa/[^/]+)$'; then exit 1; fi
           for config in vercel.json backend/vercel.json; do
             jq -e --arg branch "$GITHUB_REF_NAME" '.git.deploymentEnabled == {($branch): false}' "$config"
           done
@@ -45,24 +46,47 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence
+          test "${EXPO_PUBLIC_WAYFARER_TRADE_URL:?}" = http://127.0.0.1:48937
+          test -c /dev/kvm
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          test "$(command -v adb)" = "$ANDROID_HOME/platform-tools/adb"
+          adb version
+          test -x "$ANDROID_HOME/emulator/emulator"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          test -x "$tools/apksigner"
+          test -x "$tools/aapt"
+          apk=mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          test -s "$apk"
+          "$tools/apksigner" verify --print-certs "$apk" | grep -F 'CN=Disposable Android QA'
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/wayfarer-badging.txt"
+          grep -F "package: name='com.nirmalhk7.wayfarer'" "$RUNNER_TEMP/wayfarer-badging.txt"
+          grep -Fx 'application-debuggable' "$RUNNER_TEMP/wayfarer-badging.txt"
+          grep -E "^native-code:.*'x86_64'" "$RUNNER_TEMP/wayfarer-badging.txt"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/wayfarer-apk-assets.txt"
+          grep -Fx 'assets/index.android.bundle' "$RUNNER_TEMP/wayfarer-apk-assets.txt"
           sudo chown "$(id -u)" /dev/kvm
           sudo chmod u+rw /dev/kvm
+          test -r /dev/kvm -a -w /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check
           export ANDROID_AVD_HOME="$RUNNER_TEMP/wayfarer-avd"
           mkdir -p "$ANDROID_AVD_HOME"
           avdmanager=$(find "$ANDROID_HOME/cmdline-tools" -name avdmanager -print -quit)
-          printf 'no\n' | "$avdmanager" create avd --name WayfarerDisposable --package 'system-images;android-34;google_apis;x86_64' --device pixel_4
-          "$ANDROID_HOME/emulator/emulator" -avd WayfarerDisposable -port 5554 -accel on -gpu swiftshader_indirect -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -cores 2 -memory 3072 > evidence/emulator.log 2>&1 &
-          emulator_pid=$!
-          trap 'kill "$emulator_pid" "${backend_pid:-}" 2>/dev/null || true' EXIT
+          test -x "$avdmanager"
           mkdir -p "$RUNNER_TEMP/wayfarer-market"
           node tools/hosted-native-qa/server.cjs "$RUNNER_TEMP/wayfarer-market" &
           backend_pid=$!
-          python3 -u tools/hosted-native-qa/replay.py mobile/android/app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/wayfarer-market/client" evidence 2>&1 | tee evidence/replay.log
+          trap 'kill "$backend_pid" "${emulator_pid:-}" 2>/dev/null || true' EXIT
+          test "$(curl -fsS --noproxy '*' --retry 8 --retry-connrefused --retry-delay 1 --max-time 3 "$EXPO_PUBLIC_WAYFARER_TRADE_URL/qa-ready")" = ready
+          printf 'no\n' | "$avdmanager" create avd --name WayfarerDisposable --package 'system-images;android-34;google_apis;x86_64' --device pixel_4
+          "$ANDROID_HOME/emulator/emulator" -avd WayfarerDisposable -port 5554 -accel on -gpu swiftshader_indirect -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -cores 2 -memory 3072 > evidence/emulator.log 2>&1 &
+          emulator_pid=$!
+          python3 -u tools/hosted-native-qa/replay.py "$apk" "$RUNNER_TEMP/wayfarer-market/client" evidence 2>&1 | tee evidence/replay.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: wayfarer-disposable-native-evidence
           path: |
             evidence/replay.log
+            evidence/emulator.log
             evidence/*.png
           if-no-files-found: ignore
