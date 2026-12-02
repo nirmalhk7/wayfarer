@@ -535,10 +535,10 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
 
   const walkPortId = live.eligible ? livePort?.id : undefined;
   useEffect(() => {
-    if (!networkLive || !walkPortId || !remote.snapshot || remote.busy || remote.pending || remote.status
+    if (!networkLive || !walkPortId || !remote.snapshot || remote.busy || remote.pending || remote.needsReconnect
       || serverGame.discoveredPortIds.includes(walkPortId)) return;
     void remote.perform({ kind: "arrive", portId: walkPortId }, undefined, () => live.eligiblePortId() === walkPortId);
-  }, [networkLive, walkPortId, remote.snapshot, remote.busy, remote.pending, remote.status, remote.perform, serverGame, live.eligiblePortId]);
+  }, [networkLive, walkPortId, remote.snapshot, remote.busy, remote.pending, remote.needsReconnect, remote.perform, serverGame, live.eligiblePortId]);
 
   useEffect(() => {
     if (networkLive || !saveReady || !livePort || !live.eligible || live.eligiblePortId() !== livePort.id
@@ -978,7 +978,7 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
               {networkLive && <View style={styles.receipt}>
                 <Text style={styles.receiptLine}>{remote.status || (remote.busy ? "Contacting the trade server…"
                   : "Live balances and prices are saved on the trade server.")}</Text>
-                {(remote.status || remote.pending) && <Button label="Reconnect to trade server" tone="ghost" disabled={remote.busy}
+                {(remote.needsReconnect || remote.pending) && <Button label="Reconnect to trade server" tone="ghost" disabled={remote.busy}
                   onPress={() => { void remote.perform(undefined, walkPortId,
                     () => Boolean(walkPortId && live.eligiblePortId() === walkPortId)); }} />}
               </View>}
@@ -1014,7 +1014,7 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
                   <SectionHeader title="Trade counter" />
                   {dockedPort.market.map((quote) => (
                     <MarketRow key={mode + "-" + dockedPort.id + "-" + quote.commodityId}
-                      game={game} disabled={trainingSaving || liveTradeSaving || (networkLive && (remote.busy || !!remote.pending || !!remote.status))}
+                      game={game} disabled={trainingSaving || liveTradeSaving || (networkLive && (remote.busy || !!remote.pending || remote.needsReconnect))}
                       onOrder={(side, quantity) => executeTrade(quote, side, quantity)} quote={quote} />
                   ))}
                   <Text style={styles.spreadNote}>{networkLive ? "Orders use the latest verified server quote." : "Station prices are local to this save."}</Text>

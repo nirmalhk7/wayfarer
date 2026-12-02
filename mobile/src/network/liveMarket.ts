@@ -98,7 +98,7 @@ async function request(token: string, order?: Order, id?: string): Promise<Snaps
 
 export function useServerMarket(active: boolean) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
-  const [status, setStatus] = useState("");
+  const [problem, setProblem] = useState<{ message: string; needsReconnect: boolean }>();
   const [pending, setPending] = useState<PendingOrder>();
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
@@ -115,7 +115,7 @@ export function useServerMarket(active: boolean) {
     if (!enabled.current || running.current) return false;
     running.current = true;
     setBusy(true);
-    setStatus("");
+    setProblem(undefined);
     try {
       let token = await AsyncStorage.getItem(sessionKey);
       let encoded = await AsyncStorage.getItem(LIVE_PENDING_ORDER_KEY);
@@ -142,7 +142,7 @@ export function useServerMarket(active: boolean) {
           const fresh = await request(token, undefined, decoded.id);
           publish(fresh);
           if (fresh.applied !== true && !definitivelyUnapplied(fresh, decoded.version)) {
-            setStatus("Unreadable order. Its result is unknown. Reconnect to check again.");
+            setProblem({ message: "Unreadable order. Its result is unknown. Reconnect to check again.", needsReconnect: true });
             return false;
           }
         }
@@ -169,7 +169,7 @@ export function useServerMarket(active: boolean) {
         if (!enabled.current || (permitted && !permitted())) return false;
         return await submit(saved);
       } else if (saved) {
-        setStatus("An order is pending. Reconnect and retry it from the same port.");
+        setProblem({ message: "An order is pending. Reconnect and retry it from the same port.", needsReconnect: true });
       } else if (command) {
         if (!enabled.current || (permitted && !permitted())) return false;
         const order: Order = { ...command, version: current.version, id: Crypto.randomUUID() };
@@ -196,13 +196,20 @@ export function useServerMarket(active: boolean) {
               setPending(undefined);
             }
             if (fresh.applied) return true;
+            if (order.kind === "trade" && error.status === 409 && definitivelyUnapplied(fresh, order.version)) {
+              setProblem({ message: "Market changed. Quotes refreshed. Review the latest price.", needsReconnect: false });
+              return false;
+            }
           }
           throw error;
         }
       }
     } catch (error) {
-      setStatus(error instanceof MarketError && error.status < 500
-        ? error.message : "Connect to the trade server to use Live markets.");
+      setProblem({
+        message: error instanceof MarketError && error.status < 500
+          ? error.message : "Connect to the trade server to use Live markets.",
+        needsReconnect: true,
+      });
       return false;
     } finally {
       running.current = false;
@@ -214,5 +221,5 @@ export function useServerMarket(active: boolean) {
     if (active) void perform();
   }, [active, perform]);
 
-  return { snapshot, status, pending, busy, perform };
+  return { snapshot, status: problem?.message, needsReconnect: problem?.needsReconnect ?? false, pending, busy, perform };
 }
