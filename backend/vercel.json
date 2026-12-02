@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "git": { "deploymentEnabled": { "wayfarer-native-qa-b1e86dd-20261202-7c4e": false } },
   "framework": null,
   "installCommand": "npm ci --include=dev && npm run bundle:vercel -- --check",
   "rewrites": [
