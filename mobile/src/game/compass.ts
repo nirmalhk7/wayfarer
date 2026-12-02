@@ -64,8 +64,10 @@ export function nearestBoundaryPoint(from: Coordinates, polygons: Point[][][], i
       const a = ring[i - 1];
       const b = ring[i];
       if (include && !include(a, b)) continue;
-      const [aLongitude, aLatitude] = a;
-      const [bLongitude, bLatitude] = b;
+      const aLongitude = a[0];
+      const aLatitude = a[1];
+      const bLongitude = b[0];
+      const bLatitude = b[1];
       const dx = (bLongitude - aLongitude) * longitudeScale;
       const dy = bLatitude - aLatitude;
       const x = (from.longitude - aLongitude) * longitudeScale;

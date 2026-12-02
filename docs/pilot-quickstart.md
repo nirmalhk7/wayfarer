@@ -24,7 +24,7 @@ WAYFARER_ATLAS_TEST_DATA="$PWD/atlas-output/county2026-v2" npm test
 WAYFARER_ATLAS_DIR="$PWD/atlas-output" npm run backend
 ```
 
-The loopback backend serves `GET /atlas/county2026-v2/index.json`, `/counties.json`, `/sources.json` and `/tiles/{longitudeDegree}_{latitudeDegree}.json` under that prefix. It can also serve an existing `county2026-v1` release from its own directory. Tile requests with gzip support receive precompressed bytes. The historical `/v1/territories` remains available for Training consumers. The retired subdivision endpoints return HTTP 410.
+The loopback backend serves `GET /atlas/county2026-v2/index.json`, `/counties.json`, `/sources.json` and `/tiles/{longitudeDegree}_{latitudeDegree}.json` under that prefix. It can also serve an existing `county2026-v1` release from its own directory. Tile requests with gzip support receive precompressed bytes. The historical `/v1/territories` remains available for older clients. The retired subdivision endpoints return HTTP 410.
 
 GitHub APK previews use verified embedded assets, with no atlas downloads. To test an external data source in a separate build, set `EXPO_PUBLIC_PORT_ATLAS_URL` and `EXPO_PUBLIC_PORT_ATLAS_SHA256` when building Android. The Android emulator can use `http://10.0.2.2:4197/atlas/county2026-v2` in development, subject to Android’s cleartext networking policy. Hosts must serve immutable index and tile resources at these URLs. The app verifies the pinned index hash and each tile’s decoded byte length and checksum before use. No public atlas host is configured by default.
 
@@ -36,4 +36,4 @@ Live requires opt-in, a foreground fix no older than 30 seconds and reported acc
 
 Android holds measured positions temporarily in memory. The bundled atlas reads tiles from the APK. Separately configured HTTP atlas builds request a coarse one-degree region identifier without measured GPS coordinates, ship data or player progress. The north-up Compass shows approximate straight-line distance and true bearing to nearby boundaries it can calculate within the available geometry. It uses geographic bearings from the GPS fix and does not use handset orientation. The current port gets a status label.
 
-Training and Live use separate saves. Existing Live credits, ship upgrades and cargo carry forward, and old markets remain in the archived local save. Explicit Live reset clears the campaign and legacy Live saves.
+Existing Live credits, ship upgrades and cargo carry forward, and old markets remain in the archived local save. Historical Training saves are kept separately. Explicit Live reset clears the campaign and legacy Live saves.

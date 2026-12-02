@@ -11,8 +11,9 @@ npm run qa:release
 npm --prefix backend run bundle:vercel -- --check
 ```
 
-- The registered Expo app opens a historical Training save offline. The test interrupts the replacement write, checks that the older bytes survive, relaunches, and compares the migrated ship, market and rewritten save on a second offline relaunch.
-- An interrupted Training trade stays unacknowledged while its save is pending. The test checks that a failed write exposes no receipt, then retries and verifies one durable trade after relaunch.
+- The development-only Training harness opens a historical save offline. The test interrupts the replacement write, checks that the older bytes survive, relaunches, and compares the migrated ship, market and rewritten save on a second offline relaunch.
+- In production, the registered Expo app opens Live, preserves existing Live and Training bytes in separate storage, and stays locked when GPS permissions or a usable fix are unavailable.
+- An interrupted harness trade stays unacknowledged while its save is pending. The test checks that a failed write exposes no receipt, then retries and verifies one durable trade after relaunch.
 - `qa:release` runs the Expo registration entry point in an isolated Jest process. It sends a synthetic Live buy through Station, then kills the process after the pending command reaches disk. In one case the request never reaches the HTTP handler. In the other the handler commits before the response reaches the app. A fresh app process starts offline, a fresh backend process reopens the same temporary store, and reconnect looks up the saved command ID. The uncommitted order is resent byte for byte. The committed order is recovered from the receipt. Both cases verify credits, cargo, stock, one version increment and a byte-identical backend record after duplicate delivery.
 - The process runner uses mock Android storage, motion and GPS at the Expo boundary. It uses the real Live HTTP handler with synthetic localhost-only storage. It makes no production requests.
 
@@ -41,7 +42,12 @@ JS
 
 ## Native Android
 
-The **Android release QA** workflow downloads the existing [123ab26 Android preview](https://github.com/nirmalhk7/wayfarer/releases/tag/android-preview-123ab26cfb992d71118e46883f4b37f8f52a37ad), verifies its APK digest, and builds a signed candidate with an empty trade-server URL. On a fresh Android 14 emulator it disables connectivity, trades through the older APK, uses `adb install -r`, and opens the candidate. It compares Training credits, cargo and the receipt after both the upgrade and a force-stop. The workflow retains screen evidence and logs only.
+The **Android release QA** workflow downloads the existing [123ab26 Android preview](https://github.com/nirmalhk7/wayfarer/releases/tag/android-preview-123ab26cfb992d71118e46883f4b37f8f52a37ad), verifies its APK digest, and builds a signed candidate with an empty trade-server URL. On a fresh Android 14 emulator it disables connectivity, trades through the older APK, uses `adb install -r`, and opens the candidate. It checks that neither the upgrade nor a force-stop brings Training credits
+or cargo into Live. It then clears the disposable emulator app and verifies
+a fresh Live start, denied permission, disabled Android location, and a
+San Mateo Compass fix injected through the emulator GPS feed. A stationary
+synthetic fix must leave Station locked. The workflow retains screen evidence
+and logs only.
 
 To run the same check locally, verify the older APK against SHA-256 `d6ffb56466b4f9f37674568fa0f516a5f1115991e58fe2c472117fcf0bc0f571`. Start a fresh Android emulator and use its serial. Both preview APKs must use the same preview signing certificate.
 

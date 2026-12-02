@@ -9,6 +9,8 @@ import { observationQuality, FIX_MAX_AGE_MS } from "../territories/subdivisions"
 import { createWalkingVisit } from "./walkingVisit";
 
 const waiting = "Waiting for a fresh location fix";
+export const LOCATION_DENIED = "Location permission denied";
+export const LOCATION_DISABLED = "Android location is off";
 type Presence = { visitUntil?: number; port: AtlasPort | null; validUntil: number; status: string; position?: Coordinates; tile?: AtlasTile };
 const paused: Presence = { port: null, validUntil: 0, status: "Live navigation paused" };
 const status = {
@@ -162,7 +164,13 @@ export function usePortArrival(enabled: boolean, attempt: number) {
         if (removed || id !== run) return;
         if (permission.status !== "granted") {
           setMotion("Walking detection is off");
-          publish({ ...paused, status: "Location permission denied" });
+          publish({ ...paused, status: LOCATION_DENIED });
+          return;
+        }
+        const servicesEnabled = await Location.hasServicesEnabledAsync();
+        if (removed || id !== run) return;
+        if (!servicesEnabled) {
+          stop(LOCATION_DISABLED);
           return;
         }
         const subscription = await Location.watchPositionAsync(

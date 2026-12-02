@@ -1,11 +1,12 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Haptics from "expo-haptics";
 import { StatusBar } from "expo-status-bar";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
   BackHandler,
+  Linking,
   Modal,
   Pressable,
   ScrollView,
@@ -41,7 +42,7 @@ import {
   formatDistance,
   rumorSummary,
 } from "./src/game/presentation";
-import { usePortArrival } from "./src/location/usePortArrival";
+import { LOCATION_DISABLED, LOCATION_DENIED, usePortArrival } from "./src/location/usePortArrival";
 import { stopLegacyPointTasks } from "./src/location/retiredPointTasks";
 import { createCountyCampaign, recordCountyVisit } from "./src/game/countyCampaign";
 import { atlas } from "./src/atlas/download";
@@ -126,7 +127,8 @@ function Button({
         pressed && !disabled && styles.buttonPressed,
       ]}
     >
-      <Text style={[styles.buttonLabel, (tone === "lime" || tone === "danger") && !disabled && styles.buttonLabelDark]}>{label}</Text>
+      <Text style={[styles.buttonLabel, disabled ? styles.buttonLabelDisabled
+        : tone !== "ghost" && styles.buttonLabelDark]}>{label}</Text>
     </Pressable>
   );
 }
@@ -191,6 +193,8 @@ function MarketRow({ quote, game, onOrder, disabled }: {
             maxLength={12}
             onChangeText={setUnits}
             selectTextOnFocus
+            selectionColor={COLORS.frame}
+            cursorColor={COLORS.signal}
             style={styles.orderQuantity}
             value={units}
           />
@@ -320,9 +324,18 @@ function EncounterModal({ game, onResolve }: {
 export default function App() {
   return (
     <SafeAreaProvider initialMetrics={initialWindowMetrics}>
-      <Wayfarer />
+      <Wayfarer trainingHarness={false} />
     </SafeAreaProvider>
   );
+}
+
+/** The development-only entry used by automated tests of historical saves. */
+export function TrainingTestApp() {
+  return __DEV__ ? (
+    <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+      <Wayfarer trainingHarness />
+    </SafeAreaProvider>
+  ) : <App />;
 }
 
 function LiveContactAlert({ contact, saving, onChoice, onLater }: {
@@ -350,15 +363,16 @@ function LiveContactAlert({ contact, saving, onChoice, onLater }: {
   );
 }
 
-function Wayfarer() {
-  const initialCampaigns = useMemo<Campaigns>(() => ({
-    live: createCountyCampaign(),
-    training: createNorthCoastTraining(),
-  }), []);
+function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
+  const initialCampaigns = useMemo<Campaigns>(() => {
+    const live = createCountyCampaign();
+    return { live, training: trainingHarness ? createNorthCoastTraining() : live };
+  }, [trainingHarness]);
   const [campaigns, setCampaigns] = useState<Campaigns>(initialCampaigns);
-  const [mode, setMode] = useState<CampaignMode>("training");
+  const [mode, setMode] = useState<CampaignMode>(trainingHarness ? "training" : "live");
+  const [saveReady, setSaveReady] = useState(false);
   const networkLive = mode === "live" && networkMarketAvailable();
-  const remote = useServerMarket(networkLive);
+  const remote = useServerMarket(networkLive && saveReady);
   const [trainingPosition, setTrainingPosition] = useState<Coordinates>(NORTH_COAST_ORIGIN);
   const [trainingTarget, setTrainingTarget] = useState("port-0");
   const [coordinator, setCoordinator] = useState(() =>
@@ -366,24 +380,34 @@ function Wayfarer() {
   const [tab, setTab] = useState<Tab>("bridge");
   const [stationPanel, setStationPanel] = useState<"contracts" | "trade">("contracts");
   const [booting, setBooting] = useState(true);
-  const [saveReady, setSaveReady] = useState(false);
   const [restoreFailed, setRestoreFailed] = useState(false);
   const [restoreAttempt, setRestoreAttempt] = useState(0);
   const [liveRequested, setLiveRequested] = useState(false);
   const [liveStartAttempt, setLiveStartAttempt] = useState(0);
-  const live = usePortArrival(mode === "live" && liveRequested, liveStartAttempt);
+  const live = usePortArrival(saveReady && mode === "live" && liveRequested, liveStartAttempt);
   const [resetMode, setResetMode] = useState<CampaignMode | null>(null);
   const [resetting, setResetting] = useState(false);
   const [trainingSaving, setTrainingSaving] = useState(false);
   const trainingSavingRef = useRef(false);
   const contactSavingRef = useRef(false);
   const [contactSaving, setContactSaving] = useState(false);
+  const liveTradeSavingRef = useRef(false);
+  const [liveTradeSaving, setLiveTradeSaving] = useState(false);
+  const queuedLiveSave = useRef<GameState | undefined>(undefined);
   const [dismissedContact, setDismissedContact] = useState<string>();
   const resetInProgress = useRef(false);
   const emptyTrainingSave = useRef<GameState | null>(null);
-  const locationStatus = live.presence.status;
+  const locationStatus = liveRequested || liveStartAttempt > 0 ? live.presence.status : "Location not active";
+  const locationSettings = locationStatus === LOCATION_DISABLED || locationStatus === LOCATION_DENIED
+    || live.motion === "Allow Physical activity to log visits and trade";
   const [notice, setNotice] = useState("WELCOME, CAPTAIN");
   const campaignsRef = useRef(campaigns);
+  // Live visits and orders share the latest in-memory state between renders.
+  const publishLiveCampaign = useCallback((next: GameState) => {
+    if (campaignsRef.current.live === next) return;
+    campaignsRef.current = { ...campaignsRef.current, live: next };
+    setCampaigns((previous) => ({ ...previous, live: next }));
+  }, []);
   const liveSaveQueue = useRef(createLatestWriteQueue<GameState | null>(async (snapshot) => {
     if (snapshot) {
       await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, encodeGameState(snapshot));
@@ -421,17 +445,19 @@ function Wayfarer() {
     };
   }, [remote.snapshot, initialCampaigns, livePort, campaigns.live.ports]);
   const game = networkLive ? serverGame : campaigns[mode];
-  const selectedPort = campaigns.training.ports.find(({ id }) => id === trainingTarget) ?? campaigns.training.ports[0];
+  const selectedPort = mode === "training"
+    ? campaigns.training.ports.find(({ id }) => id === trainingTarget) ?? campaigns.training.ports[0]
+    : undefined;
   const pendingContact = (networkLive ? serverGame : campaigns.live).pendingLiveEncounter;
   const safeContact = mode === "live" && live.eligible && pendingContact?.portId === livePort?.id ? pendingContact : undefined;
   const liveMarket = live.eligible && livePort && !safeContact
     ? game.ports.find((port) => port.id === livePort.id) ?? null
     : null;
   const dockedPort = mode === "live" ? liveMarket : activeDockedPort(game, coordinator);
-  const berthed = mode === "live" ? Boolean(dockedPort) : dockedPort?.id === selectedPort.id;
-  const trainingPlace = mode === "training" && usesNorthCoastTrainingMap(game)
+  const berthed = mode === "live" ? Boolean(dockedPort) : Boolean(selectedPort && dockedPort?.id === selectedPort.id);
+  const trainingPlace = selectedPort && usesNorthCoastTrainingMap(game)
     ? territoryAt(selectedPort.position)?.name : undefined;
-  const selectedDistance = distanceMeters(trainingPosition, selectedPort.position);
+  const selectedDistance = selectedPort ? distanceMeters(trainingPosition, selectedPort.position) : 0;
   const usedCargo = cargoUnits(game.player.cargo);
   const compassPosition = mode === "live" ? live.compassPosition : trainingPosition;
   const compassTile = live.compassTile;
@@ -458,7 +484,9 @@ function Wayfarer() {
     return () => back.remove();
   }, [tab]);
 
-  useEffect(() => { campaignsRef.current = campaigns; }, [campaigns]);
+  useEffect(() => {
+    campaignsRef.current = { ...campaignsRef.current, training: campaigns.training };
+  }, [campaigns.training]);
 
   useEffect(() => {
     let cancelled = false;
@@ -468,7 +496,7 @@ function Wayfarer() {
           AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY),
           AsyncStorage.getItem(SUBDIVISION_LIVE_STORAGE_KEY),
           AsyncStorage.getItem(storageKeyForMode("live")),
-          AsyncStorage.getItem(storageKeyForMode("training")),
+          trainingHarness ? AsyncStorage.getItem(storageKeyForMode("training")) : null,
           AsyncStorage.getItem(LEGACY_STORAGE_KEY),
         ]);
         const resetPending = countyRaw === LIVE_RESET_MARKER
@@ -489,9 +517,12 @@ function Wayfarer() {
           if (cancelled) return;
         }
         const nextTraining = savedTraining ?? initialCampaigns.training;
-        setCampaigns({ live: nextLive, training: nextTraining });
-        setTrainingPosition(nextTraining.origin);
-        setCoordinator(createDockingCoordinator({ id: nextTraining.ports[0].id, coords: nextTraining.origin }));
+        campaignsRef.current = { live: nextLive, training: nextTraining };
+        setCampaigns(campaignsRef.current);
+        if (trainingHarness) {
+          setTrainingPosition(nextTraining.origin);
+          setCoordinator(createDockingCoordinator({ id: nextTraining.ports[0].id, coords: nextTraining.origin }));
+        }
         setSaveReady(true);
         setBooting(false);
       } catch {
@@ -500,7 +531,7 @@ function Wayfarer() {
     }
     void restore();
     return () => { cancelled = true; };
-  }, [initialCampaigns, restoreAttempt]);
+  }, [initialCampaigns, restoreAttempt, trainingHarness]);
 
   const walkPortId = live.eligible ? livePort?.id : undefined;
   useEffect(() => {
@@ -510,41 +541,51 @@ function Wayfarer() {
   }, [networkLive, walkPortId, remote.snapshot, remote.busy, remote.pending, remote.status, remote.perform, serverGame, live.eligiblePortId]);
 
   useEffect(() => {
-    if (networkLive || !saveReady || !livePort || !live.eligible || live.eligiblePortId() !== livePort.id) return;
-    if (campaignsRef.current.live.discoveredPortIds.includes(livePort.id)) {
-      setCampaigns((current) => updateCampaign(current, "live", (game) => recordCountyVisit(game, livePort)));
+    if (networkLive || !saveReady || !livePort || !live.eligible || live.eligiblePortId() !== livePort.id
+      || resetInProgress.current || contactSavingRef.current) return;
+    const current = campaignsRef.current.live;
+    if (current.discoveredPortIds.includes(livePort.id)) {
+      publishLiveCampaign(recordCountyVisit(current, livePort));
       return;
     }
     let cancelled = false;
     void atlas.ranksFor(livePort.id).then((ranks) => {
       if (cancelled || resetInProgress.current || contactSavingRef.current || live.eligiblePortId() !== livePort.id) return;
-      setCampaigns((current) => updateCampaign(current, "live", (game) => {
-        const first = !game.discoveredPortIds.includes(livePort.id);
-        const next = recordCountyVisit(game, livePort);
-        if (!first || game.pendingLiveEncounter) return next;
-        const contact = rollLiveEncounter(game.seed, livePort.id, ranks);
-        return contact ? { ...next, pendingLiveEncounter: contact } : next;
-      }));
+      const game = campaignsRef.current.live;
+      const first = !game.discoveredPortIds.includes(livePort.id);
+      const next = recordCountyVisit(game, livePort);
+      const contact = first && !game.pendingLiveEncounter ? rollLiveEncounter(game.seed, livePort.id, ranks) : undefined;
+      publishLiveCampaign(contact ? { ...next, pendingLiveEncounter: contact } : next);
     });
     return () => { cancelled = true; };
-  }, [networkLive, livePort, live.eligible, saveReady, contactSaving]);
+  }, [networkLive, livePort, live.eligible, saveReady, contactSaving, publishLiveCampaign]);
 
   const liveCampaign = campaigns.live;
   const trainingCampaign = campaigns.training;
   useEffect(() => {
-    if (!saveReady || resetInProgress.current || liveCampaign.discoveredPortIds.length === 0) return;
+    // A visit can update the campaign while an accepted trade is writing. Wait
+    // for the result before queuing another snapshot, so it cannot undo the trade.
+    if (!saveReady || resetInProgress.current || liveTradeSavingRef.current || liveCampaign !== campaignsRef.current.live
+      || liveCampaign === queuedLiveSave.current || liveCampaign.discoveredPortIds.length === 0) return;
+    queuedLiveSave.current = liveCampaign;
     void liveSaveQueue.current.schedule(liveCampaign)
-      .catch(() => setNotice("SAVE FAILED · LIVE CAMPAIGN REMAINS IN MEMORY"));
-  }, [liveCampaign, saveReady]);
+      .catch(() => {
+        if (queuedLiveSave.current === liveCampaign) queuedLiveSave.current = undefined;
+        if (!liveTradeSavingRef.current && liveCampaign === campaignsRef.current.live) {
+          setNotice("SAVE FAILED · LIVE CAMPAIGN REMAINS IN MEMORY");
+        }
+      });
+  }, [liveCampaign, saveReady, liveTradeSaving]);
 
   useEffect(() => {
-    if (!saveReady || resetInProgress.current || trainingCampaign === emptyTrainingSave.current) return;
+    if (!trainingHarness || !saveReady || resetInProgress.current || trainingCampaign === emptyTrainingSave.current) return;
     void trainingSaveQueue.current.schedule(trainingCampaign)
       .catch(() => setNotice("SAVE FAILED · TRAINING CAMPAIGN REMAINS IN MEMORY"));
-  }, [trainingCampaign, saveReady]);
+  }, [trainingCampaign, saveReady, trainingHarness]);
 
   async function resetCampaign() {
-    if (!resetMode || resetInProgress.current || trainingSavingRef.current || contactSavingRef.current || (networkLive && remote.busy)) return;
+    if (!resetMode || resetInProgress.current || trainingSavingRef.current || contactSavingRef.current
+      || liveTradeSavingRef.current || (networkLive && remote.busy)) return;
     const target = resetMode;
     resetInProgress.current = true;
     setResetting(true);
@@ -565,9 +606,10 @@ function Wayfarer() {
       setNotice("RESET INCOMPLETE · TRY AGAIN");
     } finally {
       const fresh = initialCampaigns[target];
-      if (target === "training") emptyTrainingSave.current = fresh;
-      setCampaigns((current) => ({ ...current, [target]: fresh }));
-      if (target === "training") {
+      if (target === "live") publishLiveCampaign(fresh);
+      else {
+        emptyTrainingSave.current = fresh;
+        setCampaigns((current) => ({ ...current, training: fresh }));
         const port = fresh.ports[0];
         setCoordinator(createDockingCoordinator({ id: port.id, coords: port.position }));
         setTrainingPosition(fresh.origin);
@@ -581,12 +623,13 @@ function Wayfarer() {
 
   function mutate(action: (current: GameState) => GameState, success: string) {
     if (resetInProgress.current || trainingSavingRef.current) return;
-    if (mode === "live" && (!live.eligiblePortId() || safeContact || contactSavingRef.current)) return;
+    if (mode === "live" && (!live.eligiblePortId() || safeContact || contactSavingRef.current || liveTradeSavingRef.current)) return;
     try {
       const base = campaignsRef.current[mode];
       const updated = action(base);
-      setCampaigns((current) => current[mode] === base
-        ? updateCampaign(current, mode, () => updated)
+      if (mode === "live") publishLiveCampaign(updated);
+      else setCampaigns((current) => current.training === base
+        ? updateCampaign(current, "training", () => updated)
         : current);
       setNotice(success);
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -625,7 +668,7 @@ function Wayfarer() {
   }
 
   function simulateQualification() {
-    if (trainingSavingRef.current) return;
+    if (!selectedPort || trainingSavingRef.current) return;
     let next = createDockingCoordinator({ id: selectedPort.id, coords: selectedPort.position });
     const start = Date.now();
     for (let elapsed = 0; elapsed <= 600_000; elapsed += 15_000) {
@@ -681,14 +724,41 @@ function Wayfarer() {
       });
       return;
     }
-    mutate(
-      (current) => ({ ...trade({ ...current, dockedPortId: order.portId }, order), dockedPortId: null }),
-      side === "sell" ? "Sale complete. Check your receipt." : "Cargo loaded. Your hold travels with you.",
-    );
+    void saveOfflineLiveTrade(order);
+  }
+
+  async function saveOfflineLiveTrade(order: Parameters<typeof trade>[1]) {
+    const current = campaignsRef.current.live;
+    if (AppState.currentState !== "active" || live.eligiblePortId() !== order.portId || resetInProgress.current
+      || trainingSavingRef.current || contactSavingRef.current || liveTradeSavingRef.current
+      || current.pendingLiveEncounter?.portId === order.portId) return;
+    liveTradeSavingRef.current = true;
+    setLiveTradeSaving(true);
+    try {
+      const next = { ...trade({ ...current, dockedPortId: order.portId }, order), dockedPortId: null };
+      await liveSaveQueue.current.writeThrough(next).catch(() => { throw new Error("Trade could not be saved. Try again."); });
+      queuedLiveSave.current = next;
+      const latest = campaignsRef.current.live;
+      // Only visits can update Live during this write. Retain their port names,
+      // new markets and contacts while applying the committed trade.
+      const tradedPort = next.ports.find(({ id }) => id === order.portId)!;
+      publishLiveCampaign(latest === current ? next : {
+        ...latest, player: next.player, lastTrade: next.lastTrade, delivery: next.delivery,
+        ports: latest.ports.map((port) => port.id === tradedPort.id ? { ...port, market: tradedPort.market } : port),
+      });
+      setNotice(order.side === "sell" ? "Sale complete. Check your receipt." : "Cargo loaded. Your hold travels with you.");
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "COMMAND REJECTED");
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    } finally {
+      liveTradeSavingRef.current = false;
+      setLiveTradeSaving(false);
+    }
   }
 
   async function chooseLiveContact(contact: Encounter, choice: LiveContactChoice) {
-    if (mode !== "live" || AppState.currentState !== "active" || resetInProgress.current || contactSavingRef.current
+    if (mode !== "live" || AppState.currentState !== "active" || resetInProgress.current || contactSavingRef.current || liveTradeSavingRef.current
       || live.eligiblePortId() !== contact.portId) return;
     if (networkLive) {
       if (remote.pending || remote.busy) return;
@@ -704,8 +774,7 @@ function Wayfarer() {
     setContactSaving(true);
     try {
       await liveSaveQueue.current.writeThrough(next);
-      campaignsRef.current = { ...campaignsRef.current, live: next };
-      setCampaigns((previous) => ({ ...previous, live: next }));
+      publishLiveCampaign(next);
       setDismissedContact(undefined);
       setNotice("CONTACT RESOLVED · " + choice.toUpperCase());
     } catch {
@@ -730,6 +799,20 @@ function Wayfarer() {
 
   function handleEncounter(choice: "run" | "pay" | "fight" | "help") {
     mutate((current) => resolveEncounter(current, choice), `CONTACT RESOLVED · ${choice.toUpperCase()}`);
+  }
+
+  function startNavigation() {
+    setLiveRequested(true);
+    setLiveStartAttempt((attempt) => attempt + 1);
+  }
+
+  async function openLocationSettings() {
+    try {
+      if (locationStatus === LOCATION_DISABLED) await Linking.sendIntent("android.settings.LOCATION_SOURCE_SETTINGS");
+      else await Linking.openSettings();
+    } catch {
+      setNotice("Open Android Settings to review Location and Physical activity.");
+    }
   }
 
   if (booting) {
@@ -762,9 +845,13 @@ function Wayfarer() {
       <StatusBar style="light" />
       <View style={styles.appHeader}>
         <Text style={styles.appTitle}>WAYFARER</Text>
-        <Text style={styles.gpsText}>
-          {mode === "training" ? "Training" : locationStatus}
-        </Text>
+        <View style={styles.linkStatus}>
+          <View style={[styles.linkLight, (mode === "training" || livePort) && styles.linkReady]}
+            accessibilityElementsHidden importantForAccessibility="no" />
+          <Text style={styles.gpsText} accessibilityLiveRegion="polite">
+            {mode === "training" ? "Training" : locationStatus}
+          </Text>
+        </View>
       </View>
       <ScrollView
         key={tab}
@@ -776,12 +863,14 @@ function Wayfarer() {
           <>
             <FlightScene
               vista={berthed ? "docked" : "flight"}
-              callsign={mode === "training" ? selectedPort.callsign : undefined}
-              title={mode === "live" ? livePort?.name ?? "Live ports" : placeName(selectedPort.name)}
-              status={mode === "live"
-                ? livePort ? "Current port" : "Travel and trade"
-                : [selectedPort.callsign, trainingPlace ? placeName(trainingPlace) : null, berthed ? "Docked" : "Approach · " + formatDistance(selectedDistance)]
-                  .filter(Boolean).join(" · ")}
+              callsign={selectedPort?.callsign}
+              title={selectedPort ? placeName(selectedPort.name) : livePort?.name ?? "Find your port"}
+              status={selectedPort
+                ? [selectedPort.callsign, trainingPlace ? placeName(trainingPlace) : null, berthed ? "Docked" : "Approach · " + formatDistance(selectedDistance)]
+                  .filter(Boolean).join(" · ")
+                : livePort
+                  ? safeContact ? "Current port · Encounter pending" : berthed ? "Current port · Market open" : "Current port · Market locked"
+                  : "Location guides your Compass"}
             >
               {safeContact ? (
                 <Button label="Open encounter alert" onPress={() => setDismissedContact(undefined)} />
@@ -790,14 +879,11 @@ function Wayfarer() {
                   setStationPanel("contracts");
                   setTab("market");
                 }} />
-              ) : mode === "training" ? (
+              ) : selectedPort ? (
                 <Button label="Simulate approach" accessibilityLabel={"Simulate approach to " + selectedPort.name}
                   onPress={simulateQualification} disabled={trainingSaving} />
               ) : (
-                <Button label={liveRequested ? "Retry Live navigation" : "Start live navigation"} onPress={() => {
-                  setLiveRequested(true);
-                  setLiveStartAttempt((attempt) => attempt + 1);
-                }} />
+                <Button label={liveRequested ? "Retry Live navigation" : "Start live navigation"} onPress={startNavigation} />
               )}
             </FlightScene>
             <View style={styles.pageBody}>
@@ -810,13 +896,16 @@ function Wayfarer() {
               {mode === "live" && !liveRequested && <Text style={styles.receiptLine}>
                 Live uses location for the Compass and Physical activity to confirm walking visits.
               </Text>}
-              {mode === "live" && liveRequested && !live.eligible && <Text style={styles.receiptLine}>{live.motion}</Text>}
+              {mode === "live" && liveRequested && !live.eligible && locationStatus !== LOCATION_DISABLED
+                && locationStatus !== LOCATION_DENIED && <Text style={styles.receiptLine}>{live.motion}</Text>}
+              {mode === "live" && locationSettings && <Button label="Open Android settings"
+                onPress={() => { void openLocationSettings(); }} tone="ghost" />}
               {mode === "live" && liveRequested && <Button label="Pause Live navigation"
                 onPress={() => setLiveRequested(false)} tone="ghost" />}
               {!berthed && mode === "training" && <Text style={styles.receiptLine}>
                 Training advances the 10-minute docking check without using GPS.
               </Text>}
-              <View style={styles.trainingRow}>
+              {trainingHarness && <View style={styles.trainingRow}>
                 <View style={styles.flexOne}>
                   <Text style={styles.trainingTitle}>Training simulator</Text>
                   <Text style={styles.trainingCopy}>Training starts offline. Live navigation requires a separate action.</Text>
@@ -830,7 +919,7 @@ function Wayfarer() {
                   }}
                   thumbColor={mode === "training" ? COLORS.accent : COLORS.muted}
                   trackColor={{ false: COLORS.line, true: COLORS.frame }} value={mode === "training"} />
-              </View>
+              </View>}
               {mode === "live" && <Text style={styles.testContentNoticeText}>
                 {networkLive
                   ? "Live markets require a connection. Your phone keeps precise location fixes on-device."
@@ -842,7 +931,7 @@ function Wayfarer() {
 
         {tab === "compass" && (
           <View style={styles.pageBody}>
-            <PortCompass readings={compassReadings} selectedId={mode === "training" ? selectedPort.id : undefined}
+            <PortCompass readings={compassReadings} selectedId={selectedPort?.id}
               onSelect={mode === "training" ? plotCourse : undefined}
               emptyMessage={mode === "live" && !compassReadings.length
                 ? compassPosition ? "No nearby ports in range" : "Port ranges unavailable"
@@ -850,7 +939,7 @@ function Wayfarer() {
           </View>
         )}
 
-        {tab === "compass" && mode === "training" && (
+        {tab === "compass" && selectedPort && (
           <View style={styles.pageBody}>
             <SectionHeader title="Market transmissions" />
             {getRumors(game, selectedPort.id).slice(0, 3).map((rumor) => (
@@ -878,8 +967,13 @@ function Wayfarer() {
 
         {tab === "market" && (
           <>
-            {dockedPort && <FlightScene vista="market" title={placeName(dockedPort.name)}
-              status={"Concourse · " + game.player.credits + " CR available"} />}
+            {dockedPort ? <FlightScene vista="market" title={placeName(dockedPort.name)}
+              status={"Concourse · " + game.player.credits + " CR available"} />
+              : mode === "live" && <FlightScene vista="market-locked" title={livePort?.name ?? "Live market"}
+                status="Market encrypted">
+                <Text style={styles.emptyCopy}>Walk inside a Live port to unlock its market.</Text>
+                <Button label="Return to bridge" onPress={() => setTab("bridge")} tone="ghost" />
+              </FlightScene>}
             <View style={styles.pageBody}>
               {networkLive && <View style={styles.receipt}>
                 <Text style={styles.receiptLine}>{remote.status || (remote.busy ? "Contacting the trade server…"
@@ -899,13 +993,13 @@ function Wayfarer() {
                     tone={mode === "live" || stationPanel === "trade" ? "lime" : "ghost"}
                     onPress={() => setStationPanel("trade")} />
                 </View>
-              ) : (
-                <>
-                  <SectionHeader title={mode === "training" ? "Contract log" : "Live market"} />
+              ) : mode === "training" && (
+                <View style={styles.lockedContract}>
+                  <SectionHeader title="Contract log" />
                   <Text style={styles.emptyTitle}>Market encrypted</Text>
-                  <Text style={styles.emptyCopy}>{mode === "training" ? "Complete simulated docking qualification to access prices." : "Walk inside a Live port to unlock its market."}</Text>
+                  <Text style={styles.emptyCopy}>Complete simulated docking qualification to access prices.</Text>
                   <Button label="Return to bridge" onPress={() => setTab("bridge")} tone="ghost" />
-                </>
+                </View>
               )}
               {mode === "training" && (!dockedPort || stationPanel === "contracts") && (
                 <CargoContract game={game} dockedPortId={dockedPort?.id} saving={trainingSaving}
@@ -920,7 +1014,7 @@ function Wayfarer() {
                   <SectionHeader title="Trade counter" />
                   {dockedPort.market.map((quote) => (
                     <MarketRow key={mode + "-" + dockedPort.id + "-" + quote.commodityId}
-                      game={game} disabled={trainingSaving || (networkLive && (remote.busy || !!remote.pending || !!remote.status))}
+                      game={game} disabled={trainingSaving || liveTradeSaving || (networkLive && (remote.busy || !!remote.pending || !!remote.status))}
                       onOrder={(side, quantity) => executeTrade(quote, side, quantity)} quote={quote} />
                   ))}
                   <Text style={styles.spreadNote}>{networkLive ? "Orders use the latest verified server quote." : "Station prices are local to this save."}</Text>
@@ -957,7 +1051,8 @@ function Wayfarer() {
                       <Text style={styles.upgradeCopy}>{benefit} · {cost} cr</Text>
                       {shortfall > 0 && <Text style={styles.upgradeCopy}>{shortfall} cr short</Text>}
                     </View>
-                    <Button compact disabled={shortfall > 0 || (mode === "live" && !dockedPort) || (networkLive && (remote.busy || !!remote.pending))} label="Install"
+                    <Button compact disabled={shortfall > 0 || liveTradeSaving || (mode === "live" && !dockedPort)
+                      || (networkLive && (remote.busy || !!remote.pending))} label="Install"
                       accessibilityLabel={`${label}, ${cost} credits`}
                       onPress={() => installUpgrade(id)} />
                   </View>
@@ -980,14 +1075,14 @@ function Wayfarer() {
               <SectionHeader title="Local game data" />
               <View style={styles.receipt}>
                 <Text style={styles.receiptLine}>
-                  {networkLive ? "The trade server saves this Live campaign, including ports and trades. Training and any earlier offline save remain on this device. Precise fixes stay in memory."
-                    : "Live and Training have separate local saves. Live saves remember visited ports and trades. Precise location fixes stay in memory."}
+                  {networkLive ? "The trade server saves your ports and trades. Precise location fixes stay in memory."
+                    : "Your save remembers visited ports and trades. Precise location fixes stay in memory."}
                   Older Live saves are kept separately. Your ship, credits and cargo carry forward.
-                  Training keeps its own save, including older scenarios.
+                  {trainingHarness && "Training keeps its own save, including older scenarios."}
                 </Text>
                 <Text style={styles.receiptLine}>Android manages app permissions and system backups separately.</Text>
                 <Button label={`Reset ${mode === "live" ? "Live" : "Training"} game data`}
-                  disabled={trainingSaving} onPress={() => setResetMode(mode)} tone="ghost" />
+                  disabled={trainingSaving || liveTradeSaving} onPress={() => setResetMode(mode)} tone="ghost" />
               </View>
             </View>
           </>
@@ -1009,7 +1104,7 @@ function Wayfarer() {
               setTab(key);
               void Haptics.selectionAsync();
             }}
-            style={[styles.tab, tab === key && styles.tabActive]}>
+            style={({ pressed }) => [styles.tab, tab === key && styles.tabActive, pressed && styles.tabPressed]}>
             <Text style={[styles.tabLabel, tab === key && styles.tabTextActive]}>{label}</Text>
           </Pressable>
         ))}
@@ -1021,16 +1116,16 @@ function Wayfarer() {
         </Text>
         <Text style={styles.receiptLine}>
           {resetMode === "live"
-            ? "This permanently removes Live progress, coordinates and docking data from the app. Your Training save is kept."
+            ? "This permanently removes Live progress, coordinates and docking data from the app."
             : "This permanently removes Training progress and its saved coordinates from the app. Your Live save is kept."}
         </Text>
         <Button label="Cancel" disabled={resetting} tone="ghost" onPress={() => setResetMode(null)} />
         <Button label={resetMode === "live" ? "Confirm Live reset" : "Confirm Training reset"}
-          disabled={resetting} tone="danger" onPress={() => { void resetCampaign(); }} />
+          disabled={resetting || liveTradeSaving} tone="danger" onPress={() => { void resetCampaign(); }} />
       </Dialog>
       <EncounterModal game={game} onResolve={handleEncounter} />
       {safeContact && dismissedContact !== safeContact.portId && <LiveContactAlert
-        contact={safeContact} saving={contactSaving || (networkLive && remote.busy)}
+        contact={safeContact} saving={contactSaving || liveTradeSaving || (networkLive && remote.busy)}
         onChoice={(choice) => { void chooseLiveContact(safeContact, choice); }}
         onLater={() => { if (!contactSavingRef.current) setDismissedContact(safeContact.portId); }}
       />}
@@ -1039,7 +1134,7 @@ function Wayfarer() {
 }
 
 const styles = StyleSheet.create({
-  pageBody: { paddingHorizontal: 20, gap: 4 },
+  pageBody: { paddingHorizontal: 20, gap: 6 },
   counterChoices: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 13 },
   scroll: { flex: 1 },
   stowage: { flexDirection: "row", flexWrap: "wrap", gap: 5, marginBottom: 16 },
@@ -1058,15 +1153,18 @@ const styles = StyleSheet.create({
   bootSpinner: { marginTop: 54 },
   bootStatus: { color: COLORS.accent, fontSize: 10, letterSpacing: 1.5, marginTop: 16 },
   appHeader: { width: "100%", maxWidth: 680, alignSelf: "center", minHeight: 50, flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 7, paddingHorizontal: 20, paddingVertical: 9 },
-  appTitle: { color: COLORS.text, fontSize: 19, letterSpacing: 2.2, fontWeight: "900" },
+  appTitle: { color: COLORS.text, fontSize: 20, letterSpacing: 2.2, fontWeight: "900" },
+  linkStatus: { flexDirection: "row", alignItems: "center", flexShrink: 1, gap: 7 },
+  linkLight: { width: 6, height: 6, borderRadius: 3, borderWidth: 1, borderColor: COLORS.signal },
+  linkReady: { backgroundColor: COLORS.signal },
   gpsText: { color: COLORS.signal, flexShrink: 1, fontSize: 13, fontWeight: "700" },
   statusBar: { flexDirection: "row", flexWrap: "wrap", borderBottomWidth: 1, borderColor: COLORS.line, marginBottom: 12 },
   stat: { flex: 1, minWidth: 86, paddingVertical: 8, paddingRight: 9 },
   statLabel: { color: COLORS.muted, fontSize: 12 },
   statValue: { color: COLORS.text, fontSize: 18, fontVariant: ["tabular-nums"], fontWeight: "800", marginTop: 3 },
   warning: { color: COLORS.alert },
-  noticeBar: { paddingHorizontal: 20, paddingVertical: 8, borderTopWidth: 1, borderColor: COLORS.line },
-  noticeText: { color: COLORS.signal, fontSize: 12, lineHeight: 17 },
+  noticeBar: { paddingHorizontal: 20, paddingVertical: 8, borderTopWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.deep },
+  noticeText: { color: COLORS.signal, fontSize: 12, fontWeight: "600" },
   testContentNoticeText: { color: COLORS.text, fontSize: 12, lineHeight: 18 },
   scrollContent: { width: "100%", maxWidth: 680, alignSelf: "center", paddingBottom: 22 },
   sectionTitle: { color: COLORS.text, fontFamily: "serif", fontSize: 25, fontWeight: "700", marginTop: 8, marginBottom: 8 },
@@ -1084,24 +1182,28 @@ const styles = StyleSheet.create({
   button: { minHeight: 50, borderRadius: 8, borderWidth: 1, borderColor: COLORS.accent, backgroundColor: COLORS.accent, alignItems: "center", justifyContent: "center", paddingHorizontal: 14, paddingVertical: 8, marginTop: 8 },
   buttonCompact: { minHeight: 48, paddingHorizontal: 10, marginTop: 0 },
   buttonLime: { backgroundColor: COLORS.accent },
-  buttonGhost: { backgroundColor: "transparent", borderColor: COLORS.line },
+  buttonGhost: { backgroundColor: "transparent", borderColor: COLORS.frame },
   buttonDanger: { backgroundColor: COLORS.alert, borderColor: COLORS.alert },
-  buttonDisabled: { backgroundColor: "transparent", borderColor: COLORS.line, opacity: .78 },
+  buttonDisabled: { backgroundColor: "transparent", borderColor: COLORS.line },
   buttonPressed: { opacity: .82 },
   buttonLabel: { color: COLORS.text, fontSize: 14, fontWeight: "700", textAlign: "center" },
   buttonLabelDark: { color: COLORS.void },
+  buttonLabelDisabled: { color: COLORS.muted },
   newsRow: { minHeight: 61, flexDirection: "row", alignItems: "center", borderTopWidth: 1, borderColor: COLORS.line, gap: 11 },
-  emptyTitle: { color: COLORS.text, fontSize: 20, fontWeight: "800" },
-  emptyCopy: { color: COLORS.muted, fontSize: 14, lineHeight: 20, marginTop: 6 },
+  lockedContract: { borderBottomWidth: 1, borderColor: COLORS.line, paddingVertical: 10, marginBottom: 12, gap: 4 },
+  emptyTitle: { color: COLORS.accent, fontSize: 19, fontWeight: "800" },
+  emptyCopy: { color: COLORS.muted, fontSize: 14, marginTop: 3 },
   marketPanel: { paddingBottom: 10 },
-  marketRow: { borderTopWidth: 1, borderColor: COLORS.line, gap: 8, paddingVertical: 12 },
-  commodityIdentity: { flex: 1.25, flexDirection: "row", alignItems: "center", gap: 8 },
-  commodityBadge: { width: 30, height: 30, borderWidth: 1, borderColor: COLORS.line, alignItems: "center", justifyContent: "center" },
-  commodityBadgeText: { color: COLORS.accent, fontSize: 8, fontWeight: "900" },
+  marketRow: { borderTopWidth: 1, borderColor: COLORS.line, gap: 10, paddingVertical: 14 },
+  commodityIdentity: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
+  commodityBadge: { minWidth: 38, minHeight: 34, paddingHorizontal: 5, paddingVertical: 4, borderWidth: 1, borderColor: COLORS.frame,
+    borderRadius: 4, backgroundColor: COLORS.deep, alignItems: "center", justifyContent: "center" },
+  commodityBadgeText: { color: COLORS.accent, fontSize: 10, fontFamily: "monospace", fontWeight: "700" },
   commodityName: { color: COLORS.text, fontSize: 14, fontWeight: "800" },
   commodityMeta: { color: COLORS.muted, fontSize: 12, marginTop: 4 },
   tradeButtons: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-end", gap: 8 },
-  orderQuantity: { minWidth: 54, minHeight: 48, color: COLORS.text, borderWidth: 1, borderColor: COLORS.line, paddingHorizontal: 8 },
+  orderQuantity: { minWidth: 54, minHeight: 48, color: COLORS.text, backgroundColor: COLORS.deep, borderWidth: 1,
+    borderColor: COLORS.frame, borderRadius: 6, paddingHorizontal: 8, fontFamily: "monospace" },
   receipt: { gap: 7, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.panel },
   receiptTitle: { color: COLORS.text, fontSize: 16, fontWeight: "800" },
   receiptLine: { color: COLORS.muted, fontSize: 13, lineHeight: 19 },
@@ -1113,9 +1215,11 @@ const styles = StyleSheet.create({
   upgradeCard: { borderTopWidth: 1, borderColor: COLORS.line, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 10 },
   upgradeTitle: { color: COLORS.text, fontSize: 13, fontWeight: "800" },
   upgradeCopy: { color: COLORS.muted, fontSize: 12, marginTop: 5 },
-  tabBar: { minHeight: 56, flexDirection: "row", borderTopWidth: 1, borderColor: COLORS.line, gap: 8, paddingHorizontal: 8 },
-  tab: { flex: 1, minHeight: 48, paddingVertical: 8, alignItems: "center", justifyContent: "center", borderTopWidth: 2, borderTopColor: "transparent" },
+  tabBar: { minHeight: 54, flexDirection: "row", borderTopWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.deep, paddingHorizontal: 8 },
+  tab: { flex: 1, minHeight: 48, paddingVertical: 8, paddingHorizontal: 2, alignItems: "center",
+    justifyContent: "center", borderTopWidth: 2, borderTopColor: "transparent" },
   tabActive: { borderTopColor: COLORS.accent, backgroundColor: COLORS.panel },
+  tabPressed: { backgroundColor: COLORS.panelLift },
   tabLabel: { color: COLORS.muted, fontSize: 13, textAlign: "center", fontWeight: "700" },
   tabTextActive: { color: COLORS.accent },
   modalScrim: { flexGrow: 1, justifyContent: "center", padding: 22, backgroundColor: "rgba(0,0,0,.78)" },

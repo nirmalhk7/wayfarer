@@ -11,11 +11,12 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { registerRootComponent } from "expo";
 import * as Location from "expo-location";
 import * as TaskManager from "expo-task-manager";
-import { AccessibilityInfo, Animated, AppState, Share } from "react-native";
+import { AccessibilityInfo, Animated, AppState, Linking, Share } from "react-native";
 
 import "../index";
+import { TrainingTestApp } from "../App";
 import { resolveLiveContact, type LiveContactChoice } from "../src/game/liveEncounters";
-import { createCountyPort } from "../src/game/countyCampaign";
+import { createCountyCampaign, createCountyPort, recordCountyVisit } from "../src/game/countyCampaign";
 import { createGame, type TradeReceipt } from "../src/game/engine";
 import { decodeGameState, encodeGameState, LEGACY_STORAGE_KEY, LIVE_RESET_MARKER, COUNTY_LIVE_STORAGE_KEY, storageKeyForMode } from "../src/persistence";
 import { createDockingCoordinator } from "../src/ui/dockingCoordinator";
@@ -49,12 +50,13 @@ jest.mock("expo-location", () => ({
   requestForegroundPermissionsAsync: jest.fn(async () => ({ status: "denied" })),
   getForegroundPermissionsAsync: jest.fn(async () => ({ status: "granted" })),
   getBackgroundPermissionsAsync: jest.fn(async () => ({ status: "granted" })),
+  hasServicesEnabledAsync: jest.fn(async () => true),
   hasStartedGeofencingAsync: jest.fn(async () => false),
   hasStartedLocationUpdatesAsync: jest.fn(async () => false),
   stopGeofencingAsync: jest.fn(async () => {}),
   stopLocationUpdatesAsync: jest.fn(async () => {}),
   Accuracy: { Balanced: 3, High: 4 },
-  PermissionStatus: { GRANTED: "granted" },
+  PermissionStatus: { GRANTED: "granted", DENIED: "denied" },
   getCurrentPositionAsync: jest.fn(),
   watchPositionAsync: jest.fn(),
   MotionActivityConfidence: { Low: 0, High: 2 },
@@ -114,13 +116,13 @@ async function expectUnreadableArchive(key: string, raw: string) {
   return archiveKeys[0];
 }
 
-test("the registered app archives unreadable Training bytes before saving defaults", async () => {
+test("the Training harness archives unreadable Training bytes before saving defaults", async () => {
   const key = storageKeyForMode("training");
   const raw = "{\n  invalid Training bytes \u2603 ";
   await AsyncStorage.setItem(key, raw);
   const writes = jest.spyOn(AsyncStorage, "setItem");
   writes.mockClear();
-  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const RegisteredApp = TrainingTestApp;
   await render(<RegisteredApp />);
   await screen.findByRole("switch", { name: "Training simulator" });
   const archiveKey = await expectUnreadableArchive(key, raw);
@@ -139,7 +141,7 @@ test("a failed Training archive leaves the unreadable original intact until retr
   const raw = "bad Training save";
   await AsyncStorage.setItem(key, raw);
   jest.spyOn(AsyncStorage, "setItem").mockRejectedValueOnce(new Error("Archive write unavailable"));
-  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const RegisteredApp = TrainingTestApp;
   await render(<RegisteredApp />);
   await screen.findByText("LOCAL SAVE UNAVAILABLE");
   expect(await AsyncStorage.getItem(key)).toBe(raw);
@@ -156,7 +158,7 @@ test("a transient storage read error cannot replace an existing Training save", 
   await AsyncStorage.setItem(key, encoded);
   jest.mocked(AsyncStorage.getItem).mockRejectedValueOnce(new Error("Storage temporarily unavailable"));
 
-  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const RegisteredApp = TrainingTestApp;
   await render(<RegisteredApp />);
   await screen.findByText("LOCAL SAVE UNAVAILABLE");
   expect(await AsyncStorage.getItem(key)).toBe(encoded);
@@ -187,7 +189,7 @@ test.each([
       return { ok: true, json: async () => snapshot } as Response;
     });
     try {
-      const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+      const RegisteredApp = TrainingTestApp;
       await render(<RegisteredApp />);
       await screen.findByRole("switch", { name: "Training simulator" });
       await fireEvent(screen.getByRole("switch", { name: "Training simulator" }), "valueChange", false);
@@ -225,7 +227,7 @@ test.each([
       markets: [], pendingLiveEncounter: null, lastTrade: null }) } as Response;
   });
   try {
-    const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+    const RegisteredApp = TrainingTestApp;
     await render(<RegisteredApp />);
     await screen.findByRole("switch", { name: "Training simulator" });
     await fireEvent(screen.getByRole("switch", { name: "Training simulator" }), "valueChange", false);
@@ -247,7 +249,7 @@ test.each([
   }
 });
 
-test("Expo startup replaces old Training coordinates and keeps progress", async () => {
+test("the Training harness replaces old Training coordinates and keeps progress", async () => {
   const old = createGame({
     origin: { latitude: 10.123456, longitude: 20.654321 },
     seed: "legacy-training",
@@ -258,7 +260,7 @@ test("Expo startup replaces old Training coordinates and keeps progress", async 
   await AsyncStorage.setItem(key, encodeGameState(old));
   const permissionCalls = jest.mocked(Location.requestForegroundPermissionsAsync).mock.calls.length;
   const watchCalls = jest.mocked(Location.watchPositionAsync).mock.calls.length;
-  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const RegisteredApp = TrainingTestApp;
   await render(<RegisteredApp />);
   await screen.findByRole("switch", { name: "Training simulator" });
   await waitFor(async () => {
@@ -284,7 +286,7 @@ test("historical Training save survives interrupted migration and relaunches off
   const write = jest.spyOn(AsyncStorage, "setItem").mockRejectedValueOnce(new Error("Interrupted migration"));
   const network = jest.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline"));
   const permission = jest.spyOn(Location, "requestForegroundPermissionsAsync").mockClear();
-  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const RegisteredApp = TrainingTestApp;
 
   const first = await render(<RegisteredApp />);
   await screen.findByText("SAVE FAILED · TRAINING CAMPAIGN REMAINS IN MEMORY");
@@ -317,7 +319,7 @@ test("historical Training save survives interrupted migration and relaunches off
 });
 
 test("Training only acknowledges a trade after saving it and can retry a failed write", async () => {
-  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const RegisteredApp = TrainingTestApp;
   const mounted = await render(<RegisteredApp />);
   await screen.findByRole("switch", { name: "Training simulator" });
   await press("Simulate approach to Wayfarer Freeport");
@@ -355,8 +357,8 @@ test("Training only acknowledges a trade after saving it and can retry a failed 
   expect(await campaign("training")).toEqual(settled);
 });
 
-test("Expo entry point settles a Training shipment, pays for capacity and restores it", async () => {
-  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+test("the Training harness settles a shipment, pays for capacity and restores it", async () => {
+  const RegisteredApp = TrainingTestApp;
   const mounted = await render(<RegisteredApp />);
   expect((await screen.findByRole("switch", { name: "Training simulator" })).props.value).toBe(true);
   expect(Location.requestForegroundPermissionsAsync).not.toHaveBeenCalled();
@@ -426,8 +428,8 @@ test("Expo entry point settles a Training shipment, pays for capacity and restor
   expect(Location.watchPositionAsync).not.toHaveBeenCalled();
 });
 
-test("Expo reset cancels safely, isolates campaigns, and keeps Live paused across relaunch", async () => {
-  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+test("the Training harness reset cancels safely, isolates campaigns, and keeps Live paused across relaunch", async () => {
+  const RegisteredApp = TrainingTestApp;
   const origin = { latitude: 0, longitude: .02 };
   const live = createGame({ origin, seed: "synthetic-reset-live" });
   live.player.credits = 777;
@@ -450,7 +452,7 @@ test("Expo reset cancels safely, isolates campaigns, and keeps Live paused acros
   const share = jest.spyOn(Share, "share");
 
   await tab("Hold");
-  expect(screen.getByText(/Live and Training have separate local saves/)).toBeTruthy();
+  expect(screen.getByText(/Training keeps its own save/)).toBeTruthy();
   await press("Reset Training game data");
   await press("Cancel");
   expect((await campaign("training"))?.player.credits).toBe(321);
@@ -517,11 +519,11 @@ test("Expo reset cancels safely, isolates campaigns, and keeps Live paused acros
 });
 
 
-test("the registered app fulfils the local contract once across failed save, retry and reload", async () => {
+test("the Training harness fulfils the local contract once across failed save, retry and reload", async () => {
   const network = jest.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline test"));
   jest.spyOn(AccessibilityInfo, "isReduceMotionEnabled").mockResolvedValue(true);
   const animated = jest.spyOn(Animated, "timing");
-  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const RegisteredApp = TrainingTestApp;
   const gpsReads = jest.mocked(Location.getCurrentPositionAsync).mock.calls.length;
   const mounted = await render(<RegisteredApp />);
   await screen.findByRole("switch", { name: "Training simulator" });
@@ -605,7 +607,7 @@ test("the registered app fulfils the local contract once across failed save, ret
 });
 
 test("Training starts without permission and an explicit denied Live start preserves a Training berth", async () => {
-  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const RegisteredApp = TrainingTestApp;
   const permissionCalls = jest.mocked(Location.requestForegroundPermissionsAsync).mock.calls.length;
   const reads = jest.mocked(Location.getCurrentPositionAsync).mock.calls.length;
   const motionRequests = jest.mocked(Location.requestMotionActivityPermissionsAsync).mock.calls.length;
@@ -633,6 +635,177 @@ test("Training starts without permission and an explicit denied Live start prese
   await press("Enter station market");
   expect(screen.getByText("Cinder Reserve Run")).toBeTruthy();
   expect(await campaign("live")).toBeNull();
+});
+
+test.each([false, true])("production opens Live and preserves a prior Training save (existing Live: %s)", async (hasLive) => {
+  const trainingKey = storageKeyForMode("training");
+  const training = createGame({ origin: { latitude: 1, longitude: 1 } });
+  training.player.credits = 4178;
+  training.player.cargo.ion_fuel = 2;
+  const trainingRaw = encodeGameState(training);
+  await AsyncStorage.setItem(trainingKey, trainingRaw);
+
+  const live = recordCountyVisit(createCountyCampaign(), { id: "county:06081", name: "San Mateo" });
+  live.player.credits = 1240;
+  const liveRaw = hasLive ? encodeGameState(live) : null;
+  if (liveRaw) await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, liveRaw);
+
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  await render(<RegisteredApp />);
+  await screen.findByRole("header", { name: "Find your port" });
+  expect(screen.getByText(hasLive ? "1240 CR" : "900 CR")).toBeTruthy();
+  expect(screen.getByText("0/8")).toBeTruthy();
+  expect(screen.queryByRole("switch")).toBeNull();
+  expect(screen.queryByRole("button", { name: /simulate/i })).toBeNull();
+  await tab("Compass");
+  expect(screen.getByText("Port ranges unavailable")).toBeTruthy();
+  expect(screen.queryByText("Wayfarer Freeport")).toBeNull();
+  await tab("Station");
+  expect(screen.getByText("Market encrypted")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /^Buy/ })).toBeNull();
+  expect(await AsyncStorage.getItem(trainingKey)).toBe(trainingRaw);
+  expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(liveRaw);
+});
+
+test.each(["denied", "services off", "no fix"] as const)("production keeps markets closed with GPS %s", async (problem) => {
+  const grant = { status: Location.PermissionStatus.GRANTED, granted: true, canAskAgain: true, expires: "never" } as const;
+  const settings = jest.spyOn(Linking, "openSettings").mockResolvedValue(undefined);
+  const intent = jest.spyOn(Linking, "sendIntent").mockResolvedValue(undefined);
+  if (problem === "denied") {
+    jest.mocked(Location.requestForegroundPermissionsAsync).mockResolvedValueOnce({ ...grant, status: Location.PermissionStatus.DENIED, granted: false });
+  } else {
+    jest.mocked(Location.requestForegroundPermissionsAsync).mockResolvedValueOnce(grant);
+  }
+  if (problem === "services off") jest.mocked(Location.hasServicesEnabledAsync).mockResolvedValueOnce(false);
+  if (problem === "no fix") {
+    jest.mocked(Location.watchPositionAsync).mockResolvedValueOnce({ remove: jest.fn() });
+    jest.mocked(Location.getCurrentPositionAsync).mockRejectedValueOnce(new Error("No fix"));
+  }
+
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  await render(<RegisteredApp />);
+  await screen.findByRole("button", { name: "Start live navigation" });
+  await press("Start live navigation");
+  await screen.findByText({
+    denied: "Location permission denied", "services off": "Android location is off", "no fix": "Waiting for GPS",
+  }[problem]);
+  if (problem !== "no fix") {
+    await press("Open Android settings");
+    if (problem === "denied") expect(settings).toHaveBeenCalled();
+    else expect(intent).toHaveBeenCalledWith("android.settings.LOCATION_SOURCE_SETTINGS");
+  }
+  expect(screen.getByRole("button", { name: "Retry Live navigation" })).toBeTruthy();
+  await tab("Compass");
+  expect(screen.getByText("Port ranges unavailable")).toBeTruthy();
+  await tab("Station");
+  expect(screen.getByText("Market encrypted")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /^Buy/ })).toBeNull();
+  expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBeNull();
+});
+
+test.each(["commits", "fails"] as const)("production Live waits for storage before acknowledging a trade that %s", async (outcome) => {
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const foster = { latitude: 37.5585, longitude: -122.2711 };
+  const before = recordCountyVisit(createCountyCampaign(), { id: "county:06081", name: "San Mateo" });
+  await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, encodeGameState(before));
+  const network = jest.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline test"));
+  let now = 3_000_000;
+  jest.spyOn(Date, "now").mockImplementation(() => now);
+  const fix = (point: typeof foster): Location.LocationObject => ({
+    coords: { ...point, accuracy: 5, altitude: null, altitudeAccuracy: null, speed: 1.5, heading: null }, timestamp: now,
+  });
+  let position!: Location.LocationCallback;
+  let motion!: Location.MotionActivityCallback;
+  jest.mocked(Location.requestForegroundPermissionsAsync).mockResolvedValueOnce({
+    ...mockMotionGrant, status: Location.PermissionStatus.GRANTED,
+  });
+  jest.mocked(Location.getCurrentPositionAsync).mockResolvedValueOnce(fix(foster));
+  jest.mocked(Location.watchPositionAsync).mockImplementationOnce(async (_options, callback) => {
+    position = callback;
+    return { remove: jest.fn() };
+  });
+  jest.mocked(Location.watchMotionActivityAsync).mockImplementationOnce(async (callback) => {
+    motion = callback;
+    return { remove: jest.fn() };
+  });
+  const activities = Object.fromEntries(["automotive", "cycling", "running", "walking", "stationary", "unknown"]
+    .map((name) => [name, { detected: name === "walking", confidence: name === "walking" ? 2 : 0 }])) as Location.MotionActivityObject["activities"];
+  async function walk(point: typeof foster) {
+    for (let segment = 0; segment <= 4; segment++) {
+      now += 5_000;
+      await act(async () => {
+        motion({ activities, timestamp: now });
+        position(fix({ ...point, latitude: point.latitude + segment * 0.000068 }));
+      });
+    }
+  }
+
+  const mounted = await render(<RegisteredApp />);
+  await press("Start live navigation");
+  await screen.findByText("Walk inside this port to log a visit and unlock its market");
+  await walk(foster);
+  await press("Enter station market");
+  const buy = /^Buy Ion Fuel,/;
+  const receipt = "Bought 1 × Ion Fuel at San Mateo";
+  const write = jest.spyOn(AsyncStorage, "setItem");
+  const persist = write.getMockImplementation()!;
+  let finish!: () => void;
+  write.mockClear().mockImplementationOnce(async (key, raw) => {
+    await new Promise<void>((resolve, reject) => {
+      finish = outcome === "commits" ? resolve : () => reject(new Error("Synthetic storage failure"));
+    });
+    await persist(key, raw);
+  });
+
+  if (outcome === "fails") {
+    AppState.currentState = "background";
+    await press(buy);
+    AppState.currentState = "active";
+    expect(write).not.toHaveBeenCalled();
+  }
+  await press(buy);
+  expect(screen.queryByText(receipt)).toBeNull();
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: buy })).toBeDisabled();
+  await press(buy);
+  await tab("Hold");
+  expect(screen.getByText("900 CR")).toBeTruthy();
+  expect(screen.getByText("0/8")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Reset Live game data" })).toBeDisabled();
+  expect(await campaign("live")).toEqual(before);
+
+  now += 31_000;
+  await walk({ latitude: 37.7599, longitude: -122.4384 });
+  await tab("Station");
+  expect(screen.getByText("Arrived in San Francisco")).toBeTruthy();
+  expect(screen.getByRole("button", { name: buy })).toBeDisabled();
+  expect(write).toHaveBeenCalledTimes(1);
+  await act(async () => finish());
+  await tab("Station");
+  if (outcome === "fails") {
+    await screen.findByText("Trade could not be saved. Try again.");
+    expect(screen.queryByText(receipt)).toBeNull();
+    const afterVisit = recordCountyVisit(before, { id: "county:06075", name: "San Francisco" });
+    await waitFor(async () => expect(await campaign("live")).toEqual(afterVisit));
+    now += 31_000;
+    await walk(foster);
+    expect(screen.getByText("Arrived in San Mateo")).toBeTruthy();
+    await press(buy);
+  }
+  await screen.findByText(receipt);
+  const saved = (await campaign("live"))!;
+  expect(saved.player.cargo.ion_fuel).toBe(1);
+  expect(saved.player.credits).toBe(900 - saved.lastTrade!.unitPrice);
+  expect(saved.discoveredPortIds).toEqual(["county:06081", "county:06075"]);
+  const tradedPort = saved.ports.find(({ id }) => id === "county:06081")!;
+  expect(tradedPort.market.find(({ commodityId }) => commodityId === "ion_fuel")?.stock)
+    .toBe(before.ports[0].market.find(({ commodityId }) => commodityId === "ion_fuel")!.stock - 1);
+  await mounted.unmount();
+  await render(<RegisteredApp />);
+  await tab("Station");
+  await screen.findByText(receipt);
+  expect(await campaign("live")).toEqual(saved);
+  expect(network).not.toHaveBeenCalled();
 });
 
 test("Live reports drive-throughs, credits walking only and restores visits offline", async () => {
@@ -684,8 +857,6 @@ test("Live reports drive-throughs, credits walking only and restores visits offl
   downloaded.restart();
   downloaded.offline(false);
   const mounted = await render(<RegisteredApp />);
-  const training = await screen.findByRole("switch", { name: "Training simulator" });
-  await fireEvent(training, "valueChange", false);
   await tab("Compass");
   expect(screen.getByTestId("port-compass")).toBeTruthy();
   expect(screen.getByText("Port ranges unavailable")).toBeTruthy();
@@ -702,8 +873,35 @@ test("Live reports drive-throughs, credits walking only and restores visits offl
   await tab("Bridge");
   await screen.findByText("Walk inside this port to log a visit and unlock its market");
   expect(await campaign("live")).toBeNull();
+
+  // A short walk followed by a stop between GPS fixes cannot contribute its
+  // distance to a later walking qualification.
   now += 1_000;
-  await walk(foster);
+  await activity("walking" as Location.MotionActivityType);
+  await move(foster, undefined, 2.4);
+  for (let segment = 1; segment <= 2; segment++) {
+    now += 5_000;
+    await activity("walking" as Location.MotionActivityType);
+    await move({ ...foster, latitude: foster.latitude + segment * 0.000108 }, undefined, 2.4);
+  }
+  const stopped = { ...foster, latitude: foster.latitude + 0.000216 };
+  expect(screen.queryByRole("button", { name: "Enter station market" })).toBeNull();
+  now += 1_000;
+  await activity("stationary" as Location.MotionActivityType);
+  now += 1_000;
+  for (let segment = 0; segment <= 3; segment++) {
+    await activity("walking" as Location.MotionActivityType);
+    await move(stopped, undefined, 0);
+    if (segment < 3) now += 5_000;
+  }
+  expect(screen.queryByRole("button", { name: "Enter station market" })).toBeNull();
+  expect(await campaign("live")).toBeNull();
+
+  now += 10_000;
+  await walk(stopped);
+  now += 5_000;
+  await activity("stationary" as Location.MotionActivityType);
+  await move({ ...stopped, latitude: stopped.latitude + 4 * 0.000068 });
   await press("Enter station market");
   await order("Buy", "Ion Fuel", 1);
   await waitFor(async () => expect((await campaign("live"))?.player.cargo.ion_fuel).toBe(1));
@@ -776,8 +974,6 @@ test("Live reports drive-throughs, credits walking only and restores visits offl
   try {
     const requests = downloaded.paths.length;
     await render(<RegisteredApp />);
-    const switchAgain = await screen.findByRole("switch", { name: "Training simulator" });
-    await fireEvent(switchAgain, "valueChange", false);
     await tab("Station");
     expect(screen.getByText("Market encrypted")).toBeTruthy();
     await tab("Bridge");
@@ -844,7 +1040,6 @@ test.each(contacts.flatMap((contact) => (["Evade", "Stop", "Surrender", "Fight"]
   }
   async function open() {
     const mounted = await render(<RegisteredApp />);
-    await fireEvent(await screen.findByRole("switch", { name: "Training simulator" }), "valueChange", false);
     allow();
     await press("Start live navigation");
     await screen.findByRole("header", { name: fixture.name });
@@ -1038,7 +1233,6 @@ if (releasePhase) test("Live order survives application process death", async ()
 
   const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
   await render(<RegisteredApp />);
-  await fireEvent(await screen.findByRole("switch", { name: "Training simulator" }), "valueChange", false);
 
   if (releasePhase === "recover") {
     await tab("Station");
@@ -1126,7 +1320,6 @@ if (releasePhase) test("Live order survives application process death", async ()
   downloaded.use(actual);
   try {
     await render(<RegisteredApp />);
-    await fireEvent(await screen.findByRole("switch", { name: "Training simulator" }), "valueChange", false);
     await press("Start live navigation");
     await screen.findByText("Arrived in San Mateo");
     await tab("Compass");
@@ -1229,9 +1422,6 @@ test.each(["before commit", "after commit", "then damaged locally"] as const)("t
   try {
     const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
     await render(<RegisteredApp />);
-    await screen.findByRole("switch", { name: "Training simulator" });
-    expect(request).not.toHaveBeenCalled();
-    await fireEvent(screen.getByRole("switch", { name: "Training simulator" }), "valueChange", false);
     await press("Start live navigation");
     await screen.findByText("Arrived in San Mateo");
     const walk = jest.mocked(Location.watchMotionActivityAsync).mock.calls.at(-1)![0];

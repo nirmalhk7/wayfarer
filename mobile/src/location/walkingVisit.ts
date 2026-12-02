@@ -35,6 +35,8 @@ export function createWalkingVisit() {
       latestActivity = { kind, time };
       if (kind === "vehicle") vehicleUntil = now + VEHICLE_PAUSE_MS;
       if (kind !== "walking") firstWalking = undefined;
+      // A stop ends the walking stretch even if no GPS fix arrives during it.
+      if (kind === "stationary") anchor = undefined;
       if (!prior || time - prior.time >= ACTIVITY_WINDOW_MS || kind === "vehicle" || kind === "unknown") {
         clear();
         return true;
@@ -58,24 +60,22 @@ export function createWalkingVisit() {
         return 0;
       }
 
-      if (county !== id || !anchor || !previous || elapsed >= FIX_WINDOW_MS) {
+      if (county !== id || !previous || elapsed >= FIX_WINDOW_MS) {
         clear();
         county = id;
-        anchor = fix;
-      } else if (timestamp - anchor.timestamp > WALK_WINDOW_MS) {
-        anchor = previous;
-        firstWalking = undefined;
       }
 
       if (activity.kind === "walking") {
+        anchor ??= fix;
+        if (previous && timestamp - anchor.timestamp > WALK_WINDOW_MS) {
+          anchor = previous;
+          firstWalking = undefined;
+        }
         firstWalking ??= Math.max(anchor.timestamp, activity.time);
         const movement = distanceMeters(anchor, fix) - anchor.accuracy - accuracy;
         if (activity.time - firstWalking >= 12_000 && movement >= 12) {
           marketUntil = activity.time + 120_000;
         }
-      } else if (!marketUntil) {
-        // A stop cannot serve as the baseline of a walking qualification.
-        anchor = fix;
       }
       previous = fix;
       return Math.min(marketUntil, timestamp + FIX_WINDOW_MS, activity.time + ACTIVITY_WINDOW_MS);

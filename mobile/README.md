@@ -20,14 +20,15 @@ fixes and motion reports stay fresh in the same port. An unknown or stale
 signal clears the check. Motion and GPS fixes stay in foreground memory.
 Existing visits and campaign progress are preserved.
 
-Training opens offline with its own save. Simulate arrivals, trade, deliver
-contracts and upgrade your ship. See the
+Android opens directly to Live. Start navigation to permit foreground
+location. If location is off or denied, the Bridge shows how to recover
+and market access stays closed. See the
 [atlas build and replay guide](../docs/pilot-quickstart.md) for development builds.
 
-Android disables app backup and excludes databases and shared preferences from
-cloud backup and device transfer. When Training opens an old procedural save,
-it replaces the old coordinates with a fixed simulated origin and preserves
-ship progress and market state.
+The app preserves existing Live progress. Historical Training saves stay
+in their separate storage and their credits, cargo, and visits do not
+enter Live. Android disables app backup and excludes databases and shared
+preferences from cloud backup and device transfer.
 
 ## Live encounters
 
@@ -36,7 +37,7 @@ The roll is stable for a campaign and port, with higher crime increasing pirate
 odds and higher patrol increasing customs odds while modestly deterring pirates.
 The verified v2 registry supplies the two gameplay ranks. Unranked ports and
 unavailable or invalid rank data keep the legacy no-contact behavior. Already
-logged visits do not reroll. Training keeps its existing docking encounters.
+logged visits do not reroll.
 
 The game holds one pending Live alert at a time. It appears at its own port
 during a qualified foreground visit. You can reopen a deferred alert from the
@@ -84,6 +85,5 @@ a prerelease tagged `android-preview-<commit SHA>`.
 Download the APK and checksum from [GitHub Releases](https://github.com/nirmalhk7/wayfarer/releases).
 These sideload previews use the pinned public Expo template debug certificate.
 Installs signed with another key need to be removed before installing the preview,
-which removes their local saves. The APK includes offline Training and the full
-Live atlas. The build verifies the registry and every geometry tile inside the APK.
+which removes their local saves. The APK includes the full Live atlas for offline navigation. The build verifies the registry and every geometry tile inside the APK.
 The release ZIP contains the same verified atlas payload.
