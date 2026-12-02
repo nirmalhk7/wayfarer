@@ -120,7 +120,7 @@ jobs:
             cat > notes.md <<NOTES
           Android sideload preview built from main commit $GITHUB_SHA by [GitHub Actions]($GITHUB_SERVER_URL/$repo/actions/runs/$GITHUB_RUN_ID).
 
-          Download **$apk** and use the SHA-256 file to verify it. The APK includes the full U.S. Live atlas (all 3,144 ports across the 50 states and D.C.) and the Training campaign. Both work without downloading port data. Live requires a fresh on-device location fix. **$atlas** contains the same checked index, geometry tiles and ranked port registry as the APK.
+          Download **$apk** and verify it with the SHA-256 file. Wayfarer opens directly into the real-world game. The APK includes a complete offline U.S. county atlas with 3,144 ports across all 50 states and D.C. Navigation requires a fresh on-device location fix, and visits and markets require qualifying walking activity. **$atlas** contains the same checked index, geometry tiles and ranked port registry as the APK.
 
           This release uses the standard public Expo/React Native debug signing key for preview installs. It is not production signing. An existing install signed with a different key must be uninstalled before installing this APK. Uninstalling removes local saves.
           NOTES
