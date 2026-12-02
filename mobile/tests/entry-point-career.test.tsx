@@ -674,6 +674,37 @@ test.each([false, true])("production opens Live and preserves a prior Training s
   expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(liveRaw);
 });
 
+const unreadableCountySave = '{"version":3,"game":{"player":{"credits":4820}}}';
+
+test("production retries a failed backup of an unreadable county save", async () => {
+  await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, unreadableCountySave);
+  const write = jest.spyOn(AsyncStorage, "setItem");
+  const persist = write.getMockImplementation()!;
+  write.mockImplementation(async (key, value) => {
+    if (key.startsWith(COUNTY_LIVE_STORAGE_KEY + ".unreadable.")) throw new Error("Archive write unavailable");
+    await persist(key, value);
+  });
+
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  try {
+    await render(<RegisteredApp />);
+    await screen.findByText("LOCAL SAVE UNAVAILABLE");
+    expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(unreadableCountySave);
+  } finally {
+    write.mockImplementation(persist);
+  }
+  await press("Retry local save");
+  await screen.findByRole("header", { name: "Find your port" });
+  const archive = await expectUnreadableArchive(COUNTY_LIVE_STORAGE_KEY, unreadableCountySave);
+
+  await tab("Hold");
+  await press("Reset Live game data");
+  await press("Confirm Live reset");
+  await screen.findByText("LIVE GAME DATA RESET");
+  expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(LIVE_RESET_MARKER);
+  expect(await AsyncStorage.getItem(archive)).toBeNull();
+});
+
 test.each(["denied", "services off", "no fix"] as const)("production keeps markets closed with GPS %s", async (problem) => {
   const grant = { status: Location.PermissionStatus.GRANTED, granted: true, canAskAgain: true, expires: "never" } as const;
   const settings = jest.spyOn(Linking, "openSettings").mockResolvedValue(undefined);
@@ -815,7 +846,7 @@ test.each(["commits", "fails"] as const)("production Live waits for storage befo
   expect(network).not.toHaveBeenCalled();
 });
 
-test("Live reports drive-throughs, credits walking only and restores visits offline", async () => {
+test.each([false, true])("Live reports drive-throughs, credits walking only and restores visits offline (unreadable save: %s)", async (hasUnreadableSave) => {
   const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
   const foster = { latitude: 37.5585, longitude: -122.2711 };
   const burlingame = { latitude: 37.5841, longitude: -122.3661 };
@@ -861,6 +892,7 @@ test("Live reports drive-throughs, credits walking only and restores visits offl
   old.player.credits = 1042;
   const archive = encodeGameState(old);
   await AsyncStorage.setItem(storageKeyForMode("live"), archive);
+  if (hasUnreadableSave) await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, unreadableCountySave);
   downloaded.restart();
   downloaded.offline(false);
   const mounted = await render(<RegisteredApp />);
@@ -982,6 +1014,7 @@ test("Live reports drive-throughs, credits walking only and restores visits offl
   expect(screen.getByText("Market encrypted")).toBeTruthy();
   expect(screen.getByText("Location fix expired")).toBeTruthy();
   expect(await AsyncStorage.getItem(storageKeyForMode("live"))).toEqual(archive);
+  if (hasUnreadableSave) await expectUnreadableArchive(COUNTY_LIVE_STORAGE_KEY, unreadableCountySave);
   expect(network).not.toHaveBeenCalled();
   expect(downloaded.paths.every((path) => /^(?:(?:index|counties)\.json|tiles\/-?\d+_-?\d+\.json)$/.test(path))).toBe(true);
 

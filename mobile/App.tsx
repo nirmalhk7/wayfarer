@@ -88,6 +88,7 @@ async function clearLiveDockingData() {
     clearPersistedDockingCoordinator(),
     AsyncStorage.removeItem(LEGACY_STORAGE_KEY),
     AsyncStorage.removeItem(SUBDIVISION_LIVE_STORAGE_KEY),
+    removeUnreadableArchives(COUNTY_LIVE_STORAGE_KEY),
   ]);
 }
 
@@ -506,11 +507,14 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
           await AsyncStorage.setItem(storageKeyForMode("live"), LIVE_RESET_MARKER);
           await clearLiveDockingData();
         } else await stopLegacyPointTasks().catch(() => {});
+        const savedCounty = decodeGameState(countyRaw, "county-live");
+        if (!resetPending && countyRaw !== null && !savedCounty) {
+          await preserveUnreadableValue(COUNTY_LIVE_STORAGE_KEY, countyRaw);
+        }
         if (cancelled) return;
         const previous = resetPending ? null : decodeGameState(subdivisionRaw, "subdivision-live")
           ?? decodeGameState(oldLiveRaw ?? legacyRaw, "live");
-        const nextLive = decodeGameState(countyRaw, "county-live")
-          ?? (previous ? createCountyCampaign(previous) : initialCampaigns.live);
+        const nextLive = savedCounty ?? (previous ? createCountyCampaign(previous) : initialCampaigns.live);
         const savedTraining = restoreTrainingGame(trainingRaw);
         if (trainingRaw !== null && !savedTraining) {
           await preserveUnreadableValue(storageKeyForMode("training"), trainingRaw);
