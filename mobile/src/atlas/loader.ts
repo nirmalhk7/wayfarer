@@ -11,7 +11,11 @@ type Source = {
   hash: (value: string) => Promise<string>;
 };
 
-const hashPattern = /^[a-f0-9]{64}$/;
+const nonHex = /[^a-f0-9]/;
+
+function isSha256(value: unknown): value is string {
+  return typeof value === "string" && value.length === 64 && !nonHex.test(value);
+}
 
 function parseIndex(raw: string): Index {
   if (raw.length > 1_000_000) throw new Error("Port index is too large");
@@ -21,11 +25,12 @@ function parseIndex(raw: string): Index {
     throw new Error("Invalid port index");
   }
   if (index.countiesSha256 !== undefined && (index.release !== "county2026-v2"
-    || typeof index.countiesSha256 !== "string" || !hashPattern.test(index.countiesSha256))) {
+    || !isSha256(index.countiesSha256))) {
     throw new Error("Invalid ranked port registry reference");
   }
-  for (const [key, entry] of Object.entries<Entry>(index.tiles)) {
-    if (!TILE_ID.test(key) || !entry || !hashPattern.test(entry.sha256)
+  for (const key of Object.keys(index.tiles)) {
+    const entry = index.tiles[key];
+    if (!TILE_ID.test(key) || !entry || !isSha256(entry.sha256)
       || !Number.isSafeInteger(entry.bytes) || entry.bytes <= 0 || entry.bytes > MAX_TILE_BYTES) {
       throw new Error("Invalid region in port index");
     }
@@ -57,7 +62,7 @@ export function createAtlasLoader(source: Source, expectedIndexHash: string) {
   }
 
   async function ranksFor(portId: string): Promise<PortRanks | undefined> {
-    if (!PORT_ID.test(portId) || !hashPattern.test(expectedIndexHash)) return undefined;
+    if (!PORT_ID.test(portId) || !isSha256(expectedIndexHash)) return undefined;
     try {
       const { countiesSha256 } = await index();
       if (!countiesSha256) return undefined;
@@ -86,7 +91,7 @@ export function createAtlasLoader(source: Source, expectedIndexHash: string) {
   }
 
   async function load(key: string) {
-    if (!TILE_ID.test(key) || !hashPattern.test(expectedIndexHash)) throw new Error("Port downloads are unavailable");
+    if (!TILE_ID.test(key) || !isSha256(expectedIndexHash)) throw new Error("Port downloads are unavailable");
     if (recent?.key === key) return recent.tile;
     const ongoing = pending.get(key);
     if (ongoing) return ongoing;

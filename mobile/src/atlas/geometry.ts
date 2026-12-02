@@ -1,4 +1,4 @@
-import { compassDirection, indexBoundary, nearestBoundaryPoint, type BoundaryIndex, type CompassDirection } from "../game/compass";
+import { compassDirection, indexBoundary, nearestBoundaryPoint, type BoundaryIndex, type BoundaryRing, type CompassDirection } from "../game/compass";
 import type { Coordinates } from "../game/engine";
 import { matchBoundaryPort } from "../territories/subdivisions";
 
@@ -8,10 +8,9 @@ export const PORT_ID = /^county:\d{5}$/;
 export const TILE_ID = /^-?\d{1,3}_-?\d{1,2}$/;
 const SCALE = 10_000_000;
 const HALO = .25;
-type Point = [number, number];
 type Bounds = [number, number, number, number];
 export type AtlasPort = { id: string; name: string };
-type Geometry = { port: AtlasPort; limits: Bounds; polygons: Point[][][] };
+type Geometry = { port: AtlasPort; limits: Bounds; polygons: BoundaryRing[][] };
 export type AtlasTile = { limits: Bounds; ports: Geometry[] };
 // Weak keys let the index go with the decoded tile when Live navigation moves away.
 const decodedGeometry = new WeakMap<Geometry, BoundaryIndex | false | null>();
@@ -25,31 +24,47 @@ export function tileKey(position: Coordinates) {
   return Math.floor(wrapLongitude(position.longitude)) + "_" + Math.min(89, Math.floor(position.latitude));
 }
 
-function decodeRing(encoded: string): Point[] {
+function decodeRing(encoded: string): Float64Array {
   let index = 0;
   function readDelta() {
+    let chunk = encoded.charCodeAt(index++) - 63;
     let value = 0;
-    for (let factor = 1; factor <= 32 ** 7 && index < encoded.length; factor *= 32) {
-      const chunk = encoded.charCodeAt(index++) - 63;
-      if (chunk < 0 || chunk > 63) break;
-      value += (chunk % 32) * factor;
-      if (chunk < 32) return value % 2 ? -(value + 1) / 2 : value / 2;
+    let shift = 0;
+    // Use bitwise accumulation for the first six 5-bit digits.
+    while (chunk >= 0 && chunk <= 63 && shift < 30) {
+      value |= (chunk & 31) << shift;
+      if (chunk < 32) return (value >>> 1) ^ -(value & 1);
+      chunk = encoded.charCodeAt(index++) - 63;
+      shift += 5;
+    }
+    // The final two digits can exceed the width of bitwise arithmetic.
+    if (shift === 30 && chunk >= 0 && chunk <= 63) {
+      value += (chunk & 31) * 2 ** 30;
+      if (chunk >= 32) {
+        chunk = encoded.charCodeAt(index++) - 63;
+        if (!(chunk >= 0 && chunk < 32)) throw new RangeError("Invalid boundary encoding");
+        value += chunk * 2 ** 35;
+      }
+      return value % 2 ? -(value + 1) / 2 : value / 2;
     }
     throw new RangeError("Invalid boundary encoding");
   }
   let x = 0;
   let y = 0;
-  const ring: Point[] = [];
+  // Each coordinate consumes at least one character.
+  const ring = new Float64Array(encoded.length);
+  let length = 0;
   while (index < encoded.length) {
     x += readDelta();
     y += readDelta();
     if (Math.abs(x) > 181 * SCALE || Math.abs(y) > 91 * SCALE) throw new RangeError("Invalid boundary point");
-    ring.push([x / SCALE, y / SCALE]);
+    ring[length++] = x / SCALE;
+    ring[length++] = y / SCALE;
   }
-  if (ring.length < 4 || ring[0][0] !== ring.at(-1)![0] || ring[0][1] !== ring.at(-1)![1]) {
+  if (length < 8 || ring[0] !== ring[length - 2] || ring[1] !== ring[length - 1]) {
     throw new RangeError("Invalid boundary ring");
   }
-  return ring;
+  return ring.subarray(0, length);
 }
 
 function bounds(value: unknown): value is Bounds {
@@ -125,9 +140,7 @@ export function nearbyPorts(tile: AtlasTile, position: Coordinates, currentId?: 
       index = indexBoundary(polygons);
       decodedGeometry.set(geometry, index);
     }
-    const closest = nearestBoundaryPoint(from, polygons, (a, b) =>
-      !((a[0] === b[0] && (a[0] === west || a[0] === east))
-        || (a[1] === b[1] && (a[1] === south || a[1] === north))), index || undefined);
+    const closest = nearestBoundaryPoint(from, polygons, tile.limits, index || undefined);
     if (!closest) continue;
     const direction = compassDirection(from, { ...closest, longitude: wrapLongitude(closest.longitude) });
     if (direction.meters < verifiedRange) readings.push({ ...port, direction });

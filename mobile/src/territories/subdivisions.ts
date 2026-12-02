@@ -1,3 +1,4 @@
+import type { BoundaryRing } from "../game/compass";
 import type { Coordinates } from "../game/engine";
 import pilot from "./cousub/pilot.json";
 import catalog from "./cousub/catalog.json";
@@ -61,7 +62,7 @@ export function subdivisionGeometry(geoid: string): Point[][][] {
   return geometry;
 }
 
-export function ringLocation(ring: Point[], position: Coordinates, safeDistance: number) {
+export function ringLocation(ring: BoundaryRing, position: Coordinates, safeDistance: number) {
   // Conservative local metres/degree for this Northern California pilot.
   const scaleX = 110_000 * Math.cos((position.latitude + 0.1) * Math.PI / 180);
   const scaleY = 110_000;
@@ -75,13 +76,13 @@ export function ringLocation(ring: Point[], position: Coordinates, safeDistance:
   const south = latitude - height;
   const north = latitude + height;
   let inside = false;
-  for (let index = 1; index < ring.length; index++) {
-    const a = ring[index - 1];
-    const b = ring[index];
-    const ax = a[0];
-    const ay = a[1];
-    const bx = b[0];
-    const by = b[1];
+  const packed = ring instanceof Float64Array;
+  const pointCount = packed ? ring.length / 2 : ring.length;
+  for (let index = 1; index < pointCount; index++) {
+    const ax = packed ? ring[2 * index - 2] : ring[index - 1][0];
+    const ay = packed ? ring[2 * index - 1] : ring[index - 1][1];
+    const bx = packed ? ring[2 * index] : ring[index][0];
+    const by = packed ? ring[2 * index + 1] : ring[index][1];
     const crosses = (ay > latitude) !== (by > latitude);
     const near = !((ay < south && by < south) || (ay > north && by > north)
       || (ax < west && bx < west) || (ax > east && bx > east));
@@ -107,7 +108,7 @@ export function matchBoundaryPort<T>(
   radius: number,
   padding: number,
   boundsFor: (port: T) => readonly number[],
-  polygonsFor: (port: T) => Point[][][],
+  polygonsFor: (port: T) => BoundaryRing[][],
 ): T | null | undefined {
   const { longitude, latitude } = position;
   let match: T | null = null;

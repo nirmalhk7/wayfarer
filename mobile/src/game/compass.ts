@@ -18,25 +18,32 @@ export function trueBearing(from: Coordinates, to: Coordinates): number {
 }
 
 type Point = [longitude: number, latitude: number];
+// Atlas rings store alternating longitude and latitude in double precision.
+export type BoundaryRing = Point[] | Float64Array;
+type BoundaryLimits = readonly [west: number, south: number, east: number, north: number];
 
 const SEGMENTS_PER_BLOCK = 32;
 type Block = { start: number; end: number; west: number; east: number; south: number; north: number };
-export type BoundaryIndex = ReadonlyMap<Point[], Block[]>;
+export type BoundaryIndex = ReadonlyMap<BoundaryRing, Block[]>;
 
 /** Build once for the immutable rings of a decoded tile. Short rings are cheaper to scan. */
-export function indexBoundary(polygons: Point[][][]): BoundaryIndex {
-  const rings = new Map<Point[], Block[]>();
+export function indexBoundary(polygons: BoundaryRing[][]): BoundaryIndex {
+  const rings = new Map<BoundaryRing, Block[]>();
   for (const polygon of polygons) {
     for (const ring of polygon) {
-      if (ring.length <= SEGMENTS_PER_BLOCK + 1) continue;
+      const packed = ring instanceof Float64Array;
+      const pointCount = packed ? ring.length / 2 : ring.length;
+      if (pointCount <= SEGMENTS_PER_BLOCK + 1) continue;
       const blocks: Block[] = [];
-      for (let start = 1; start < ring.length; start += SEGMENTS_PER_BLOCK) {
-        const end = Math.min(start + SEGMENTS_PER_BLOCK, ring.length);
-        let [west, south] = ring[start - 1];
+      for (let start = 1; start < pointCount; start += SEGMENTS_PER_BLOCK) {
+        const end = Math.min(start + SEGMENTS_PER_BLOCK, pointCount);
+        let west = packed ? ring[2 * (start - 1)] : ring[start - 1][0];
+        let south = packed ? ring[2 * (start - 1) + 1] : ring[start - 1][1];
         let east = west;
         let north = south;
         for (let index = start; index < end; index++) {
-          const [longitude, latitude] = ring[index];
+          const longitude = packed ? ring[2 * index] : ring[index][0];
+          const latitude = packed ? ring[2 * index + 1] : ring[index][1];
           west = Math.min(west, longitude);
           east = Math.max(east, longitude);
           south = Math.min(south, latitude);
@@ -50,24 +57,32 @@ export function indexBoundary(polygons: Point[][][]): BoundaryIndex {
   return rings;
 }
 
-export function nearestBoundaryPoint(from: Coordinates, polygons: Point[][][]): Coordinates;
+export function nearestBoundaryPoint(from: Coordinates, polygons: BoundaryRing[][]): Coordinates;
 export function nearestBoundaryPoint(from: Coordinates, polygons: Point[][][], include: (a: Point, b: Point) => boolean, index?: BoundaryIndex): Coordinates | undefined;
-export function nearestBoundaryPoint(from: Coordinates, polygons: Point[][][], include?: (a: Point, b: Point) => boolean, index?: BoundaryIndex) {
+export function nearestBoundaryPoint(from: Coordinates, polygons: BoundaryRing[][], limits: BoundaryLimits, index?: BoundaryIndex): Coordinates | undefined;
+export function nearestBoundaryPoint(from: Coordinates, polygons: BoundaryRing[][], filter?: ((a: Point, b: Point) => boolean) | BoundaryLimits, index?: BoundaryIndex) {
+  const include = typeof filter === "function" ? filter : undefined;
+  const limits = typeof filter === "function" ? undefined : filter;
   // A local latitude-adjusted plane determines the closest point on each short edge.
   // The displayed range and heading use the great circle to the winning point.
   const longitudeScale = Math.cos(from.latitude * radians);
-  let nearest: Coordinates | undefined;
+  let longitude = from.longitude;
+  let latitude = from.latitude;
   let best = Infinity;
 
-  function scan(ring: Point[], start: number, end: number) {
+  function scan(ring: BoundaryRing, start: number, end: number) {
+    if (start >= end) return;
+    const packed = ring instanceof Float64Array;
+    let bLongitude = packed ? ring[2 * start - 2] : ring[start - 1][0];
+    let bLatitude = packed ? ring[2 * start - 1] : ring[start - 1][1];
     for (let i = start; i < end; i++) {
-      const a = ring[i - 1];
-      const b = ring[i];
-      if (include && !include(a, b)) continue;
-      const aLongitude = a[0];
-      const aLatitude = a[1];
-      const bLongitude = b[0];
-      const bLatitude = b[1];
+      const aLongitude = bLongitude;
+      const aLatitude = bLatitude;
+      bLongitude = packed ? ring[2 * i] : ring[i][0];
+      bLatitude = packed ? ring[2 * i + 1] : ring[i][1];
+      if (!packed && include && !include(ring[i - 1], ring[i])) continue;
+      if (limits && ((aLongitude === bLongitude && (aLongitude === limits[0] || aLongitude === limits[2]))
+        || (aLatitude === bLatitude && (aLatitude === limits[1] || aLatitude === limits[3])))) continue;
       const dx = (bLongitude - aLongitude) * longitudeScale;
       const dy = bLatitude - aLatitude;
       const x = (from.longitude - aLongitude) * longitudeScale;
@@ -77,10 +92,8 @@ export function nearestBoundaryPoint(from: Coordinates, polygons: Point[][][], i
       const distance2 = (x - fraction * dx) ** 2 + (y - fraction * dy) ** 2;
       if (distance2 < best) {
         best = distance2;
-        nearest = {
-          latitude: aLatitude + fraction * (bLatitude - aLatitude),
-          longitude: aLongitude + fraction * (bLongitude - aLongitude),
-        };
+        latitude = aLatitude + fraction * dy;
+        longitude = aLongitude + fraction * (bLongitude - aLongitude);
       }
     }
   }
@@ -89,7 +102,7 @@ export function nearestBoundaryPoint(from: Coordinates, polygons: Point[][][], i
     for (const ring of polygon) {
       const blocks = index?.get(ring);
       if (!blocks) {
-        scan(ring, 1, ring.length);
+        scan(ring, 1, ring instanceof Float64Array ? ring.length / 2 : ring.length);
         continue;
       }
       for (const { start, end, west, east, south, north } of blocks) {
@@ -101,8 +114,8 @@ export function nearestBoundaryPoint(from: Coordinates, polygons: Point[][][], i
       }
     }
   }
-  if (!nearest && !include) throw new RangeError("A port boundary must have a segment");
-  return nearest;
+  if (best < Infinity) return { latitude, longitude };
+  if (!filter) throw new RangeError("A port boundary must have a segment");
 }
 
 export type CompassDirection = { meters: number; bearing: number | null };
