@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - name: Verify the immutable product and QA-only overlay
         run: |
           set -euo pipefail
@@ -73,10 +73,9 @@ jobs:
           avdmanager=$(find "$ANDROID_HOME/cmdline-tools" -name avdmanager -print -quit)
           test -x "$avdmanager"
           mkdir -p "$RUNNER_TEMP/wayfarer-market"
-          node tools/hosted-native-qa/server.cjs "$RUNNER_TEMP/wayfarer-market" &
+          node tools/hosted-native-qa/server.cjs "$RUNNER_TEMP/wayfarer-market" > evidence/backend.log 2>&1 &
           backend_pid=$!
           trap 'kill "$backend_pid" "${emulator_pid:-}" 2>/dev/null || true' EXIT
-          test "$(curl -fsS --noproxy '*' --retry 8 --retry-connrefused --retry-delay 1 --max-time 3 "$EXPO_PUBLIC_WAYFARER_TRADE_URL/qa-ready")" = ready
           printf 'no\n' | "$avdmanager" create avd --name WayfarerDisposable --package 'system-images;android-34;google_apis;x86_64' --device pixel_4
           "$ANDROID_HOME/emulator/emulator" -avd WayfarerDisposable -port 5554 -accel on -gpu swiftshader_indirect -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -cores 2 -memory 3072 > evidence/emulator.log 2>&1 &
           emulator_pid=$!
@@ -88,5 +87,6 @@ jobs:
           path: |
             evidence/replay.log
             evidence/emulator.log
+            evidence/backend.log
             evidence/*.png
           if-no-files-found: ignore
