@@ -19,13 +19,13 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - name: Check boundary and download the pinned APK
         shell: bash
         run: |
-          test "$(git rev-parse HEAD^)" = "$PINNED_SHA"
-          diff -u <(printf '%s\n' .github/workflows/live-ux-evidence.yml tools/release-qa/live-ux-evidence.py) <(git diff --name-only HEAD^ HEAD)
+          git merge-base --is-ancestor "$PINNED_SHA" HEAD
+          diff -u <(printf '%s\n' .github/workflows/live-ux-evidence.yml tools/release-qa/live-ux-evidence.py) <(git diff --name-only "$PINNED_SHA" HEAD)
           mkdir -p evidence
           echo "APK source commit: $PINNED_SHA" | tee evidence/build.txt
           curl --fail --silent --show-error --location --retry 3 \

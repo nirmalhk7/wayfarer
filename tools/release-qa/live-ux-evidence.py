@@ -34,11 +34,13 @@ def find(expression, *, package=PACKAGE, timeout=25, gps=None):
             _, nodes = screen()
         except (subprocess.SubprocessError, ElementTree.ParseError):
             return None
-        return next((n for n in nodes if n.get("package") == package
+        return next(((n,) for n in nodes
+                     if (n.get("package") == package or
+                         (package == "permissioncontroller" and n.get("package", "").endswith(".permissioncontroller")))
                      and any(pattern.fullmatch(text) for text in labels(n))), None)
 
     try:
-        return until(query, expression, timeout=timeout)
+        return until(query, expression, timeout=timeout)[0]
     except RuntimeError:
         print(f"UNOBSERVED: {expression}")
         return None
@@ -75,7 +77,7 @@ def view(tab, name):
 
 
 def navigate(gps, arrival, name):
-    if find(arrival, gps=gps, timeout=50):
+    if find(arrival, gps=gps, timeout=50) is not None:
         print(f"OBSERVED {arrival}")
     capture(name)
 
@@ -103,17 +105,23 @@ def main():
     print("\n".join(line.strip() for line in shell("dumpsys", "package", PACKAGE).splitlines()
                     if "versionName=" in line or "versionCode=" in line))
     launch()
-    assert find("Start live navigation"), "Live launch did not expose Start live navigation"
+    assert find("Start live navigation") is not None, "Live launch did not expose Start live navigation"
     capture("01-fresh-bridge")
+    view("Compass", "01a-fresh-compass")
+    view("Station", "01b-fresh-station")
+    tap("Bridge")
     if tap("Start live navigation"):
         capture("02-first-location-dialog")
-        tap("Don.t allow", package="com.google.android.permissioncontroller", timeout=12)
+        tap("Don.t allow", package="permissioncontroller", timeout=12)
         capture("03-after-denial")
+        view("Compass", "03a-denied-compass")
+        view("Station", "03b-denied-station")
+        tap("Bridge")
     if tap("Retry Live navigation", timeout=10):
         capture("04-retry-location-dialog")
-        tap("While using the app", package="com.google.android.permissioncontroller", timeout=10)
+        tap("While using the app", package="permissioncontroller", timeout=10)
         capture("05-after-location-grant")
-        if tap("Don.t allow", package="com.google.android.permissioncontroller", timeout=7):
+        if tap("Don.t allow", package="permissioncontroller", timeout=7):
             capture("06-after-motion-denial")
     # Continue native GPS coverage even if the system dialog path was unavailable.
     fine = "android.permission.ACCESS_FINE_LOCATION"
@@ -127,13 +135,13 @@ def main():
         launch()
     shell("cmd", "location", "set-location-enabled", "false")
     tap("Retry Live navigation|Start live navigation", timeout=10)
-    if not find("Android location is off", timeout=8):
+    if find("Android location is off", timeout=8) is None:
         print("Location-off copy unavailable in the current state")
     capture("07-location-off")
     shell("cmd", "location", "set-location-enabled", "true")
     tap("Retry Live navigation|Start live navigation", timeout=10)
     # Deny a motion prompt if displayed. No walking or purchase action is injected.
-    tap("Don.t allow", package="com.google.android.permissioncontroller", timeout=7)
+    tap("Don.t allow", package="permissioncontroller", timeout=7)
     san_mateo = ("-122.2711", "37.5585")
     boundary = ("-122.45", "37.708333")
     san_francisco = ("-122.4384", "37.7599")
@@ -156,6 +164,17 @@ def main():
     if tap("Bridge") and tap("Start live navigation|Retry Live navigation", timeout=10):
         navigate(san_francisco, "Arrived in San Francisco", "19-large-bridge-with-fix")
         view("Compass", "20-large-compass-with-fix")
+    talkback = "com.google.android.marvin.talkback/.TalkBackService"
+    services = shell("cmd", "package", "query-services", "--brief",
+                     "-a", "android.accessibilityservice.AccessibilityService")
+    if talkback in services:
+        summary = shell("dumpsys", "package", "com.google.android.marvin.talkback")
+        print("TalkBack", next((line.strip() for line in summary.splitlines() if "versionName=" in line), "version unavailable"))
+        shell("settings", "put", "secure", "enabled_accessibility_services", talkback)
+        shell("settings", "put", "secure", "accessibility_enabled", "1")
+        time.sleep(3)
+        print("TalkBack enabled setting:", shell("settings", "get", "secure", "enabled_accessibility_services"))
+        capture("21-talkback-enabled")
     print("Final airplane mode verified:", bool(offline()))
 
 
