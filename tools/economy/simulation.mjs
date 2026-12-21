@@ -16,8 +16,7 @@ function routesFor(ports) {
     .sort((a, b) => a.kilometers - b.kilometers)]));
 }
 
-function chooseLeg(world, routes, player, policy, seed, tick) {
-  const affordable = routes.map((route) => planLeg(world, route, player)).filter(Boolean);
+function chooseLeg(affordable, policy, seed, tick) {
   const profitable = affordable.filter(({ margin }) => margin > 0).sort((a, b) => b.margin - a.margin);
   if (policy === "greedy" && profitable.length) return profitable[0];
   const eligible = profitable.length ? profitable.slice(0, 4) : affordable.slice(0, 6);
@@ -74,7 +73,8 @@ function runMarket(options, routes, policy) {
     }
     const shock = world.advance(tick);
     if (shock) shockEvents.push(shock);
-    const plan = chooseLeg(world, routes.get(location), player, policy, seed, tick);
+    const affordable = routes.get(location).map((route) => planLeg(world, route, player)).filter(Boolean);
+    const plan = chooseLeg(affordable, policy, seed, tick);
     if (!plan) continue;
     const before = player.credits;
     player = settleLeg(world, plan, player);
