@@ -82,12 +82,14 @@ import { PortCompass, type PortReading } from "./src/ui/PortCompass";
 import { compassDirection, placeName } from "./src/game/compass";
 import { createNorthCoastTraining, NORTH_COAST_ORIGIN, territoryAt, usesNorthCoastTrainingMap } from "./src/territories/northCoast";
 
-async function clearLiveDockingData() {
+async function clearRetiredLiveData() {
   await stopLegacyPointTasks();
   await Promise.all([
     clearPersistedDockingCoordinator(),
     AsyncStorage.removeItem(LEGACY_STORAGE_KEY),
     AsyncStorage.removeItem(SUBDIVISION_LIVE_STORAGE_KEY),
+    removeUnreadableArchives(COUNTY_LIVE_STORAGE_KEY),
+    removeUnreadableArchives(LIVE_PENDING_ORDER_KEY),
   ]);
 }
 
@@ -391,8 +393,8 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
   const trainingSavingRef = useRef(false);
   const contactSavingRef = useRef(false);
   const [contactSaving, setContactSaving] = useState(false);
-  const liveTradeSavingRef = useRef(false);
-  const [liveTradeSaving, setLiveTradeSaving] = useState(false);
+  const liveMarketSavingRef = useRef(false);
+  const [liveMarketSaving, setLiveMarketSaving] = useState(false);
   const queuedLiveSave = useRef<GameState | undefined>(undefined);
   const [dismissedContact, setDismissedContact] = useState<string>();
   const resetInProgress = useRef(false);
@@ -415,8 +417,7 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
       // Mark Live as paused before removing the old coordinate-bearing data.
       await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, LIVE_RESET_MARKER);
       await AsyncStorage.setItem(storageKeyForMode("live"), LIVE_RESET_MARKER);
-      await clearLiveDockingData();
-      await removeUnreadableArchives(LIVE_PENDING_ORDER_KEY);
+      await clearRetiredLiveData();
     }
   }));
   const trainingSaveQueue = useRef(createLatestWriteQueue<GameState | null>(async (snapshot) => {
@@ -504,13 +505,17 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
         if (resetPending) {
           await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, LIVE_RESET_MARKER);
           await AsyncStorage.setItem(storageKeyForMode("live"), LIVE_RESET_MARKER);
-          await clearLiveDockingData();
+          await clearRetiredLiveData();
         } else await stopLegacyPointTasks().catch(() => {});
         if (cancelled) return;
+        const savedCounty = decodeGameState(countyRaw, "county-live");
+        if (!resetPending && countyRaw !== null && !savedCounty) {
+          await preserveUnreadableValue(COUNTY_LIVE_STORAGE_KEY, countyRaw);
+          if (cancelled) return;
+        }
         const previous = resetPending ? null : decodeGameState(subdivisionRaw, "subdivision-live")
           ?? decodeGameState(oldLiveRaw ?? legacyRaw, "live");
-        const nextLive = decodeGameState(countyRaw, "county-live")
-          ?? (previous ? createCountyCampaign(previous) : initialCampaigns.live);
+        const nextLive = savedCounty ?? (previous ? createCountyCampaign(previous) : initialCampaigns.live);
         const savedTraining = restoreTrainingGame(trainingRaw);
         if (trainingRaw !== null && !savedTraining) {
           await preserveUnreadableValue(storageKeyForMode("training"), trainingRaw);
@@ -563,19 +568,18 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
   const liveCampaign = campaigns.live;
   const trainingCampaign = campaigns.training;
   useEffect(() => {
-    // A visit can update the campaign while an accepted trade is writing. Wait
-    // for the result before queuing another snapshot, so it cannot undo the trade.
-    if (!saveReady || resetInProgress.current || liveTradeSavingRef.current || liveCampaign !== campaignsRef.current.live
+    // Wait for a pending market action to commit before writing a newer visit snapshot.
+    if (!saveReady || resetInProgress.current || liveMarketSavingRef.current || liveCampaign !== campaignsRef.current.live
       || liveCampaign === queuedLiveSave.current || liveCampaign.discoveredPortIds.length === 0) return;
     queuedLiveSave.current = liveCampaign;
     void liveSaveQueue.current.schedule(liveCampaign)
       .catch(() => {
         if (queuedLiveSave.current === liveCampaign) queuedLiveSave.current = undefined;
-        if (!liveTradeSavingRef.current && liveCampaign === campaignsRef.current.live) {
+        if (!liveMarketSavingRef.current && liveCampaign === campaignsRef.current.live) {
           setNotice("SAVE FAILED · LIVE CAMPAIGN REMAINS IN MEMORY");
         }
       });
-  }, [liveCampaign, saveReady, liveTradeSaving]);
+  }, [liveCampaign, saveReady, liveMarketSaving]);
 
   useEffect(() => {
     if (!trainingHarness || !saveReady || resetInProgress.current || trainingCampaign === emptyTrainingSave.current) return;
@@ -585,7 +589,7 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
 
   async function resetCampaign() {
     if (!resetMode || resetInProgress.current || trainingSavingRef.current || contactSavingRef.current
-      || liveTradeSavingRef.current || (networkLive && remote.busy)) return;
+      || liveMarketSavingRef.current || (networkLive && remote.busy)) return;
     const target = resetMode;
     resetInProgress.current = true;
     setResetting(true);
@@ -623,7 +627,7 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
 
   function mutate(action: (current: GameState) => GameState, success: string) {
     if (resetInProgress.current || trainingSavingRef.current) return;
-    if (mode === "live" && (!live.eligiblePortId() || safeContact || contactSavingRef.current || liveTradeSavingRef.current)) return;
+    if (mode === "live" && (!live.eligiblePortId() || safeContact || contactSavingRef.current || liveMarketSavingRef.current)) return;
     try {
       const base = campaignsRef.current[mode];
       const updated = action(base);
@@ -724,41 +728,50 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
       });
       return;
     }
-    void saveOfflineLiveTrade(order);
+    void saveOfflineLiveMarketAction(
+      order.portId,
+      (current) => ({ ...trade({ ...current, dockedPortId: order.portId }, order), dockedPortId: null }),
+      side === "sell" ? "Sale complete. Check your receipt." : "Cargo loaded. Your hold travels with you.",
+      "Trade could not be saved. Try again.",
+    );
   }
 
-  async function saveOfflineLiveTrade(order: Parameters<typeof trade>[1]) {
+  async function saveOfflineLiveMarketAction(
+    portId: string,
+    action: (current: GameState) => GameState,
+    success: string,
+    saveError: string,
+  ) {
     const current = campaignsRef.current.live;
-    if (AppState.currentState !== "active" || live.eligiblePortId() !== order.portId || resetInProgress.current
-      || trainingSavingRef.current || contactSavingRef.current || liveTradeSavingRef.current
-      || current.pendingLiveEncounter?.portId === order.portId) return;
-    liveTradeSavingRef.current = true;
-    setLiveTradeSaving(true);
+    if (AppState.currentState !== "active" || live.eligiblePortId() !== portId || resetInProgress.current
+      || trainingSavingRef.current || contactSavingRef.current || liveMarketSavingRef.current
+      || current.pendingLiveEncounter?.portId === portId) return;
+    liveMarketSavingRef.current = true;
+    setLiveMarketSaving(true);
     try {
-      const next = { ...trade({ ...current, dockedPortId: order.portId }, order), dockedPortId: null };
-      await liveSaveQueue.current.writeThrough(next).catch(() => { throw new Error("Trade could not be saved. Try again."); });
+      const next = action(current);
+      await liveSaveQueue.current.writeThrough(next).catch(() => { throw new Error(saveError); });
       queuedLiveSave.current = next;
       const latest = campaignsRef.current.live;
-      // Only visits can update Live during this write. Retain their port names,
-      // new markets and contacts while applying the committed trade.
-      const tradedPort = next.ports.find(({ id }) => id === order.portId)!;
+      // Visits can update Live during the write. Keep any new ports, names and contacts.
+      const market = next.ports.find(({ id }) => id === portId)!.market;
       publishLiveCampaign(latest === current ? next : {
         ...latest, player: next.player, lastTrade: next.lastTrade, delivery: next.delivery,
-        ports: latest.ports.map((port) => port.id === tradedPort.id ? { ...port, market: tradedPort.market } : port),
+        ports: latest.ports.map((port) => port.id === portId ? { ...port, market } : port),
       });
-      setNotice(order.side === "sell" ? "Sale complete. Check your receipt." : "Cargo loaded. Your hold travels with you.");
+      setNotice(success);
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "COMMAND REJECTED");
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
     } finally {
-      liveTradeSavingRef.current = false;
-      setLiveTradeSaving(false);
+      liveMarketSavingRef.current = false;
+      setLiveMarketSaving(false);
     }
   }
 
   async function chooseLiveContact(contact: Encounter, choice: LiveContactChoice) {
-    if (mode !== "live" || AppState.currentState !== "active" || resetInProgress.current || contactSavingRef.current || liveTradeSavingRef.current
+    if (mode !== "live" || AppState.currentState !== "active" || resetInProgress.current || contactSavingRef.current || liveMarketSavingRef.current
       || live.eligiblePortId() !== contact.portId) return;
     if (networkLive) {
       if (remote.pending || remote.busy) return;
@@ -793,8 +806,13 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
         () => AppState.currentState === "active" && live.eligiblePortId() === portId);
       return;
     }
-    mutate((current) => buyUpgrade(current, upgrade),
-      upgrade === "cargo" ? "CARGO PODS INSTALLED · 4 SLOTS ADDED" : "HULL PLATING INSTALLED");
+    const success = upgrade === "cargo" ? "CARGO PODS INSTALLED · 4 SLOTS ADDED" : "HULL PLATING INSTALLED";
+    if (mode === "live") {
+      if (dockedPort) void saveOfflineLiveMarketAction(dockedPort.id, (current) => buyUpgrade(current, upgrade),
+        success, "Upgrade could not be saved. Try again.");
+      return;
+    }
+    mutate((current) => buyUpgrade(current, upgrade), success);
   }
 
   function handleEncounter(choice: "run" | "pay" | "fight" | "help") {
@@ -1016,7 +1034,7 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
                   <SectionHeader title="Trade counter" />
                   {dockedPort.market.map((quote) => (
                     <MarketRow key={mode + "-" + dockedPort.id + "-" + quote.commodityId}
-                      game={game} disabled={trainingSaving || liveTradeSaving || (networkLive && (remote.busy || !!remote.pending || !!remote.status))}
+                      game={game} disabled={trainingSaving || liveMarketSaving || (networkLive && (remote.busy || !!remote.pending || !!remote.status))}
                       onOrder={(side, quantity) => executeTrade(quote, side, quantity)} quote={quote} />
                   ))}
                   <Text style={styles.spreadNote}>{networkLive ? "Orders use the latest verified server quote." : "Station prices are local to this save."}</Text>
@@ -1053,7 +1071,7 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
                       <Text style={styles.upgradeCopy}>{benefit} · {cost} cr</Text>
                       {shortfall > 0 && <Text style={styles.upgradeCopy}>{shortfall} cr short</Text>}
                     </View>
-                    <Button compact disabled={shortfall > 0 || liveTradeSaving || (mode === "live" && !dockedPort)
+                    <Button compact disabled={shortfall > 0 || liveMarketSaving || (mode === "live" && !dockedPort)
                       || (networkLive && (remote.busy || !!remote.pending))} label="Install"
                       accessibilityLabel={`${label}, ${cost} credits`}
                       onPress={() => installUpgrade(id)} />
@@ -1084,7 +1102,7 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
                 </Text>
                 <Text style={styles.receiptLine}>Android manages app permissions and system backups separately.</Text>
                 <Button label={`Reset ${mode === "live" ? "Live" : "Training"} game data`}
-                  disabled={trainingSaving || liveTradeSaving} onPress={() => setResetMode(mode)} tone="ghost" />
+                  disabled={trainingSaving || liveMarketSaving} onPress={() => setResetMode(mode)} tone="ghost" />
               </View>
             </View>
           </>
@@ -1123,11 +1141,11 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
         </Text>
         <Button label="Cancel" disabled={resetting} tone="ghost" onPress={() => setResetMode(null)} />
         <Button label={resetMode === "live" ? "Confirm Live reset" : "Confirm Training reset"}
-          disabled={resetting || liveTradeSaving} tone="danger" onPress={() => { void resetCampaign(); }} />
+          disabled={resetting || liveMarketSaving} tone="danger" onPress={() => { void resetCampaign(); }} />
       </Dialog>
       <EncounterModal game={game} onResolve={handleEncounter} />
       {safeContact && dismissedContact !== safeContact.portId && <LiveContactAlert
-        contact={safeContact} saving={contactSaving || liveTradeSaving || (networkLive && remote.busy)}
+        contact={safeContact} saving={contactSaving || liveMarketSaving || (networkLive && remote.busy)}
         onChoice={(choice) => { void chooseLiveContact(safeContact, choice); }}
         onLater={() => { if (!contactSavingRef.current) setDismissedContact(safeContact.portId); }}
       />}

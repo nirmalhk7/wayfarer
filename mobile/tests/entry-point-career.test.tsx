@@ -712,6 +712,32 @@ test.each([false, true])("production opens Live and preserves a prior Training s
   expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(liveRaw);
 });
 
+test("production Live preserves unreadable county saves before falling back", async () => {
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const raw = "{\n  invalid county save \u2603";
+  await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, raw);
+  const write = jest.spyOn(AsyncStorage, "setItem");
+  const persist = write.getMockImplementation()!;
+  write.mockRejectedValueOnce(new Error("Archive unavailable"));
+
+  try {
+    await render(<RegisteredApp />);
+    await screen.findByText("LOCAL SAVE UNAVAILABLE");
+  } finally {
+    write.mockReset().mockImplementation(persist);
+  }
+  expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(raw);
+  await press("Retry local save");
+  await screen.findByRole("header", { name: "Find your port" });
+  const archive = await expectUnreadableArchive(COUNTY_LIVE_STORAGE_KEY, raw);
+
+  await tab("Hold");
+  await press("Reset Live game data");
+  await press("Confirm Live reset");
+  await screen.findByText("LIVE GAME DATA RESET");
+  expect(await AsyncStorage.getItem(archive)).toBeNull();
+});
+
 test.each(["denied", "services off", "no fix"] as const)("production keeps markets closed with GPS %s", async (problem) => {
   const grant = { status: Location.PermissionStatus.GRANTED, granted: true, canAskAgain: true, expires: "never" } as const;
   const settings = jest.spyOn(Linking, "openSettings").mockResolvedValue(undefined);
@@ -850,6 +876,68 @@ test.each(["commits", "fails"] as const)("production Live waits for storage befo
   await tab("Station");
   await screen.findByText(receipt);
   expect(await campaign("live")).toEqual(saved);
+  expect(network).not.toHaveBeenCalled();
+});
+
+test("production Live acknowledges a ship upgrade only after it is saved", async () => {
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const before = recordCountyVisit(createCountyCampaign(), { id: "county:06081", name: "San Mateo" });
+  await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, encodeGameState(before));
+  const network = jest.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline test"));
+  let now = 5_000_000;
+  jest.spyOn(Date, "now").mockImplementation(() => now);
+  const fix = (step: number): Location.LocationObject => ({
+    coords: { latitude: 37.5585 + step * 0.000068, longitude: -122.2711, accuracy: 5,
+      altitude: null, altitudeAccuracy: null, speed: 1.5, heading: null }, timestamp: now,
+  });
+  jest.mocked(Location.requestForegroundPermissionsAsync).mockResolvedValueOnce({
+    ...mockMotionGrant, status: Location.PermissionStatus.GRANTED,
+  });
+  jest.mocked(Location.getCurrentPositionAsync).mockResolvedValueOnce(fix(0));
+  jest.mocked(Location.watchPositionAsync).mockResolvedValueOnce({ remove: jest.fn() });
+
+  const mounted = await render(<RegisteredApp />);
+  await press("Start live navigation");
+  await screen.findByText("Walk inside this port to log a visit and unlock its market");
+  const position = jest.mocked(Location.watchPositionAsync).mock.calls.at(-1)![1];
+  const motion = jest.mocked(Location.watchMotionActivityAsync).mock.calls.at(-1)![0];
+  const activities = Object.fromEntries(["automotive", "cycling", "running", "walking", "stationary", "unknown"]
+    .map((name) => [name, { detected: name === "walking", confidence: name === "walking" ? 2 : 0 }])) as Location.MotionActivityObject["activities"];
+  for (let step = 0; step <= 4; step++) {
+    now += 5_000;
+    await act(async () => {
+      motion({ activities, timestamp: now });
+      position(fix(step));
+    });
+  }
+  await tab("Hold");
+  const upgrade = "Install expanded cargo pods, 320 credits";
+  const install = () => screen.getByRole("button", { name: upgrade });
+  const write = jest.spyOn(AsyncStorage, "setItem");
+  const persist = write.getMockImplementation()!;
+  let reject!: (error: Error) => void;
+  write.mockClear().mockImplementationOnce(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
+
+  await press(upgrade);
+  expect(install()).toBeDisabled();
+  expect(screen.getByText("0/8")).toBeTruthy();
+  expect(screen.getByText("900 CR")).toBeTruthy();
+  expect(await campaign("live")).toEqual(before);
+  await press(upgrade);
+  expect(write).toHaveBeenCalledTimes(1);
+  await act(async () => reject(new Error("Storage unavailable")));
+  await screen.findByText("Upgrade could not be saved. Try again.");
+  expect(install()).toBeEnabled();
+  expect(await campaign("live")).toEqual(before);
+
+  write.mockImplementation(persist);
+  await press(upgrade);
+  await screen.findByText("CARGO PODS INSTALLED · 4 SLOTS ADDED");
+  expect((await campaign("live"))?.player).toEqual({ ...before.player, credits: 580, cargoCapacity: 12 });
+  await mounted.unmount();
+  await render(<RegisteredApp />);
+  expect(screen.getByText("580 CR")).toBeTruthy();
+  expect(screen.getByText("0/12")).toBeTruthy();
   expect(network).not.toHaveBeenCalled();
 });
 
