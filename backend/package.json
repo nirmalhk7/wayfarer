@@ -6,12 +6,15 @@
     "node": "24.x"
   },
   "scripts": {
-    "bundle:vercel": "node build.mjs"
+    "bundle:vercel": "node build.mjs",
+    "typecheck:storage": "tsc -p tsconfig.storage.json"
   },
   "dependencies": {
     "@vercel/blob": "2.9.0"
   },
   "devDependencies": {
-    "esbuild": "0.27.0"
+    "@types/node": "24.19.5",
+    "esbuild": "0.27.0",
+    "typescript": "6.0.3"
   }
 }
