@@ -651,6 +651,33 @@ test("Station explains denied motion and opens settings without unlocking trade"
   expect(await campaign("live")).toBeNull();
 });
 
+test("Live still requests motion permission if the location prompt interrupts the first start", async () => {
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  let onAppState: ((state: typeof AppState.currentState) => void) | undefined;
+  jest.spyOn(AppState, "addEventListener").mockImplementation((event, listener) => {
+    if (event === "change") onAppState = listener;
+    return { remove: jest.fn() };
+  });
+  let grantLocation!: (value: Location.LocationPermissionResponse) => void;
+  jest.mocked(Location.requestForegroundPermissionsAsync).mockImplementationOnce(() => new Promise((resolve) => {
+    grantLocation = resolve;
+  }));
+  const grant = { ...mockMotionGrant, status: Location.PermissionStatus.GRANTED };
+  jest.mocked(Location.watchPositionAsync).mockResolvedValueOnce({ remove: jest.fn() });
+  jest.mocked(Location.getCurrentPositionAsync).mockResolvedValueOnce({
+    coords: { latitude: 37.5585, longitude: -122.2711, accuracy: 5,
+      altitude: null, altitudeAccuracy: null, speed: null, heading: null }, timestamp: Date.now(),
+  });
+  const motionRequests = jest.mocked(Location.requestMotionActivityPermissionsAsync).mock.calls.length;
+  await render(<RegisteredApp />);
+  await press("Start live navigation");
+  await act(async () => onAppState!("background"));
+  await act(async () => grantLocation(grant));
+  await act(async () => onAppState!("active"));
+  await screen.findByText("Arrived in San Mateo");
+  expect(Location.requestMotionActivityPermissionsAsync).toHaveBeenCalledTimes(motionRequests + 1);
+});
+
 test("Training starts without permission and an explicit denied Live start preserves a Training berth", async () => {
   const RegisteredApp = TrainingTestApp;
   const permissionCalls = jest.mocked(Location.requestForegroundPermissionsAsync).mock.calls.length;
@@ -736,6 +763,56 @@ test("production Live preserves unreadable county saves before falling back", as
   await press("Confirm Live reset");
   await screen.findByText("LIVE GAME DATA RESET");
   expect(await AsyncStorage.getItem(archive)).toBeNull();
+});
+
+test.each(["retry", "relaunch"] as const)("a committed server reset clears local Live data on %s", async (recovery) => {
+  const original = process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL;
+  process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL = "https://wayfarer.example.test";
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const local = encodeGameState(recordCountyVisit(createCountyCampaign(), { id: "county:06081", name: "San Mateo" }));
+  await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, local);
+  const pendingKey = "wayfarer.mobile.server-market.pending.v1";
+  let resetId: string | undefined;
+  const request = jest.spyOn(globalThis, "fetch").mockImplementation(async (_url, options) => {
+    if (options?.method === "POST") {
+      expect(resetId).toBeUndefined();
+      const order = JSON.parse(String(options.body));
+      expect(order.kind).toBe("reset");
+      resetId = order.id;
+      throw new Error("Connection closed after the server committed the reset");
+    }
+    const receipt = (options?.headers as Record<string, string>)["X-Wayfarer-Command"];
+    return { ok: true, json: async () => ({ version: resetId ? 1 : 0, applied: !!resetId && receipt === resetId,
+      player: { ...createCountyCampaign().player, credits: resetId ? 900 : 721 },
+      markets: [], pendingLiveEncounter: null, lastTrade: null }) } as Response;
+  });
+
+  try {
+    const mounted = await render(<RegisteredApp />);
+    await screen.findByText("721 CR");
+    await tab("Hold");
+    await press("Reset Live game data");
+    await press("Confirm Live reset");
+    await screen.findByText("RESET INCOMPLETE · RECONNECT TO THE TRADE SERVER");
+    expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(local);
+    expect(await AsyncStorage.getItem(pendingKey)).toContain(resetId);
+
+    if (recovery === "relaunch") {
+      await mounted.unmount();
+      await render(<RegisteredApp />);
+    } else {
+      await press("Confirm Live reset");
+      await screen.findByText("LIVE GAME DATA RESET");
+    }
+    await waitFor(async () => {
+      expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(LIVE_RESET_MARKER);
+      expect(await AsyncStorage.getItem(pendingKey)).toBeNull();
+    });
+    expect(request.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(1);
+  } finally {
+    if (original === undefined) delete process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL;
+    else process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL = original;
+  }
 });
 
 test.each(["denied", "services off", "no fix"] as const)("production keeps markets closed with GPS %s", async (problem) => {

@@ -374,7 +374,6 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
   const [mode, setMode] = useState<CampaignMode>(trainingHarness ? "training" : "live");
   const [saveReady, setSaveReady] = useState(false);
   const networkLive = mode === "live" && networkMarketAvailable();
-  const remote = useServerMarket(networkLive && saveReady);
   const [trainingPosition, setTrainingPosition] = useState<Coordinates>(NORTH_COAST_ORIGIN);
   const [trainingTarget, setTrainingTarget] = useState("port-0");
   const [coordinator, setCoordinator] = useState(() =>
@@ -428,6 +427,13 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
       await removeUnreadableArchives(key);
     }
   }));
+  const finishLiveReset = useCallback(async () => {
+    setLiveRequested(false);
+    await liveSaveQueue.current.writeThrough(null);
+    publishLiveCampaign(initialCampaigns.live);
+    setDismissedContact(undefined);
+  }, [initialCampaigns.live, publishLiveCampaign]);
+  const remote = useServerMarket(networkLive && saveReady, finishLiveReset);
 
   const livePort = live.compassPosition ? live.presence.port : null;
   const serverGame = useMemo(() => {
@@ -593,35 +599,33 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
     const target = resetMode;
     resetInProgress.current = true;
     setResetting(true);
-    if (target === "live" && networkLive) {
-      const confirmed = remote.pending?.kind === "reset" ? await remote.perform() : await remote.perform({ kind: "reset" });
-      if (!confirmed) {
-        setNotice("RESET INCOMPLETE · RECONNECT TO THE TRADE SERVER");
-        resetInProgress.current = false;
-        setResetting(false);
-        return;
-      }
-    }
-    if (target === "live") setLiveRequested(false);
     try {
-      await (target === "live" ? liveSaveQueue : trainingSaveQueue).current.writeThrough(null);
-      setNotice(target === "live" ? "LIVE GAME DATA RESET" : "TRAINING GAME DATA RESET");
-    } catch {
-      setNotice("RESET INCOMPLETE · TRY AGAIN");
-    } finally {
-      const fresh = initialCampaigns[target];
-      if (target === "live") publishLiveCampaign(fresh);
-      else {
+      if (target === "live") {
+        if (networkLive) {
+          const confirmed = await remote.perform({ kind: "reset" });
+          if (!confirmed) {
+            setNotice("RESET INCOMPLETE · RECONNECT TO THE TRADE SERVER");
+            return;
+          }
+        } else await finishLiveReset();
+        setNotice("LIVE GAME DATA RESET");
+      } else {
+        await trainingSaveQueue.current.writeThrough(null);
+        const fresh = initialCampaigns.training;
         emptyTrainingSave.current = fresh;
         setCampaigns((current) => ({ ...current, training: fresh }));
         const port = fresh.ports[0];
         setCoordinator(createDockingCoordinator({ id: port.id, coords: port.position }));
         setTrainingPosition(fresh.origin);
         setTrainingTarget(port.id);
+        setNotice("TRAINING GAME DATA RESET");
       }
+      setResetMode(null);
+    } catch {
+      setNotice("RESET INCOMPLETE · TRY AGAIN");
+    } finally {
       resetInProgress.current = false;
       setResetting(false);
-      setResetMode(null);
     }
   }
 
