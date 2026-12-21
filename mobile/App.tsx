@@ -83,6 +83,7 @@ import { compassDirection, placeName } from "./src/game/compass";
 import { createNorthCoastTraining, NORTH_COAST_ORIGIN, territoryAt, usesNorthCoastTrainingMap } from "./src/territories/northCoast";
 
 async function clearRetiredLiveData() {
+  await AsyncStorage.setItem(storageKeyForMode("live"), LIVE_RESET_MARKER);
   await stopLegacyPointTasks();
   await Promise.all([
     clearPersistedDockingCoordinator(),
@@ -397,6 +398,7 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
   const queuedLiveSave = useRef<GameState | undefined>(undefined);
   const [dismissedContact, setDismissedContact] = useState<string>();
   const resetInProgress = useRef(false);
+  const liveResetCleanupPending = useRef(false);
   const emptyTrainingSave = useRef<GameState | null>(null);
   const locationStatus = liveRequested || liveStartAttempt > 0 ? live.presence.status : "Location not active";
   const motionDenied = liveRequested && live.motion === MOTION_DENIED;
@@ -410,29 +412,32 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
     setCampaigns((previous) => ({ ...previous, live: next }));
   }, []);
   const liveSaveQueue = useRef(createLatestWriteQueue<GameState | null>(async (snapshot) => {
-    if (snapshot) {
-      await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, encodeGameState(snapshot));
-    } else {
-      // Mark Live as paused before removing the old coordinate-bearing data.
+    if (!snapshot) {
       await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, LIVE_RESET_MARKER);
-      await AsyncStorage.setItem(storageKeyForMode("live"), LIVE_RESET_MARKER);
-      await clearRetiredLiveData();
+      liveResetCleanupPending.current = true;
+      publishLiveCampaign(initialCampaigns.live);
+      setDismissedContact(undefined);
     }
+    // Keep the reset marker in storage until legacy cleanup succeeds.
+    if (liveResetCleanupPending.current) {
+      await clearRetiredLiveData();
+      liveResetCleanupPending.current = false;
+    }
+    if (snapshot) await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, encodeGameState(snapshot));
   }));
   const trainingSaveQueue = useRef(createLatestWriteQueue<GameState | null>(async (snapshot) => {
     const key = storageKeyForMode("training");
     if (snapshot) await AsyncStorage.setItem(key, encodeGameState(snapshot));
     else {
-      await AsyncStorage.removeItem(key);
       await removeUnreadableArchives(key);
+      await AsyncStorage.removeItem(key);
     }
   }));
   const finishLiveReset = useCallback(async () => {
     setLiveRequested(false);
     await liveSaveQueue.current.writeThrough(null);
-    publishLiveCampaign(initialCampaigns.live);
-    setDismissedContact(undefined);
-  }, [initialCampaigns.live, publishLiveCampaign]);
+    setNotice("LIVE GAME DATA RESET");
+  }, []);
   const remote = useServerMarket(networkLive && saveReady, finishLiveReset);
 
   const livePort = live.compassPosition ? live.presence.port : null;
@@ -510,7 +515,6 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
           || (!countyRaw && (subdivisionRaw === LIVE_RESET_MARKER || (!subdivisionRaw && oldLiveRaw === LIVE_RESET_MARKER)));
         if (resetPending) {
           await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, LIVE_RESET_MARKER);
-          await AsyncStorage.setItem(storageKeyForMode("live"), LIVE_RESET_MARKER);
           await clearRetiredLiveData();
         } else await stopLegacyPointTasks().catch(() => {});
         if (cancelled) return;
@@ -608,7 +612,6 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
             return;
           }
         } else await finishLiveReset();
-        setNotice("LIVE GAME DATA RESET");
       } else {
         await trainingSaveQueue.current.writeThrough(null);
         const fresh = initialCampaigns.training;

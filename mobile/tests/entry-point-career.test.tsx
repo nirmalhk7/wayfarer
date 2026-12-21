@@ -765,7 +765,32 @@ test("production Live preserves unreadable county saves before falling back", as
   expect(await AsyncStorage.getItem(archive)).toBeNull();
 });
 
-test.each(["retry", "relaunch"] as const)("a committed server reset clears local Live data on %s", async (recovery) => {
+test.each([false, true])("a failed Live reset respects the county reset marker (written: %s)", async (marked) => {
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const game = recordCountyVisit(createCountyCampaign(), { id: "county:06081", name: "San Mateo" });
+  game.player.credits = 731;
+  const raw = encodeGameState(game);
+  await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, raw);
+  await render(<RegisteredApp />);
+  await tab("Hold");
+  const write = jest.spyOn(AsyncStorage, "setItem");
+  const persist = write.getMockImplementation()!;
+  if (marked) write.mockImplementationOnce(persist);
+  write.mockRejectedValueOnce(new Error("Reset write interrupted"));
+
+  await press("Reset Live game data");
+  await press("Confirm Live reset");
+  await screen.findByText("RESET INCOMPLETE · TRY AGAIN");
+  await press("Cancel");
+  expect(screen.getByText(marked ? "900 CR" : "731 CR")).toBeTruthy();
+  expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(marked ? LIVE_RESET_MARKER : raw);
+  await press("Reset Live game data");
+  await press("Confirm Live reset");
+  await screen.findByText("LIVE GAME DATA RESET");
+  expect(await AsyncStorage.getItem(storageKeyForMode("live"))).toBe(LIVE_RESET_MARKER);
+});
+
+test.each(["retry", "relaunch", "reconnect"] as const)("a committed server reset clears local Live data on %s", async (recovery) => {
   const original = process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL;
   process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL = "https://wayfarer.example.test";
   const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
@@ -800,10 +825,14 @@ test.each(["retry", "relaunch"] as const)("a committed server reset clears local
     if (recovery === "relaunch") {
       await mounted.unmount();
       await render(<RegisteredApp />);
+    } else if (recovery === "reconnect") {
+      await press("Cancel");
+      await tab("Station");
+      await press("Reconnect to trade server");
     } else {
       await press("Confirm Live reset");
-      await screen.findByText("LIVE GAME DATA RESET");
     }
+    await screen.findByText("LIVE GAME DATA RESET");
     await waitFor(async () => {
       expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(LIVE_RESET_MARKER);
       expect(await AsyncStorage.getItem(pendingKey)).toBeNull();
