@@ -163,6 +163,10 @@ export function useServerMarket(active: boolean, finishLiveReset: () => Promise<
           await finishApplied(saved);
           saved = undefined;
           if (!command || retryingReset) return true;
+        } else if (saved?.kind === "reset" && fresh.version > saved.version && !definitivelyUnapplied(fresh, saved.version)) {
+          setPending(saved);
+          setStatus("Reset result is unknown. Reconnect to check again.");
+          return false;
         } else if (saved && fresh.version > saved.version) {
           await AsyncStorage.removeItem(LIVE_PENDING_ORDER_KEY);
           saved = undefined;
@@ -205,6 +209,10 @@ export function useServerMarket(active: boolean, finishLiveReset: () => Promise<
             if (fresh.applied) {
               await finishApplied(order);
               return true;
+            }
+            if (order.kind === "reset" && fresh.version > order.version && !definitivelyUnapplied(fresh, order.version)) {
+              setStatus("Reset result is unknown. Reconnect to check again.");
+              return false;
             }
             if (fresh.version > order.version || error.status === 400 || error.status === 422) {
               await AsyncStorage.removeItem(LIVE_PENDING_ORDER_KEY);

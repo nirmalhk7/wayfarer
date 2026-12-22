@@ -844,6 +844,32 @@ test.each(["retry", "relaunch", "reconnect"] as const)("a committed server reset
   }
 });
 
+test("an evicted reset receipt keeps the pending reset for review", async () => {
+  const original = process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL;
+  process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL = "https://wayfarer.example.test";
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const local = encodeGameState(recordCountyVisit(createCountyCampaign(), { id: "county:06081", name: "San Mateo" }));
+  const pendingKey = "wayfarer.mobile.server-market.pending.v1";
+  const order = { kind: "reset", version: 0, id: "00000000-0000-4000-8000-000000000001" };
+  await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, local);
+  await AsyncStorage.setItem("wayfarer.mobile.server-market.session.v1", "a".repeat(64));
+  await AsyncStorage.setItem(pendingKey, JSON.stringify(order));
+  const request = jest.spyOn(globalThis, "fetch").mockResolvedValue({ ok: true, json: async () => ({
+    version: 2, applied: false, player: createCountyCampaign().player,
+    markets: [], pendingLiveEncounter: null, lastTrade: null,
+  }) } as Response);
+  try {
+    await render(<RegisteredApp />);
+    await waitFor(() => expect(request).toHaveBeenCalled());
+    await waitFor(async () => expect(await AsyncStorage.getItem(pendingKey)).toBe(JSON.stringify(order)));
+    expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(local);
+    expect(request.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(0);
+  } finally {
+    if (original === undefined) delete process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL;
+    else process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL = original;
+  }
+});
+
 test.each(["denied", "services off", "no fix"] as const)("production keeps markets closed with GPS %s", async (problem) => {
   const grant = { status: Location.PermissionStatus.GRANTED, granted: true, canAskAgain: true, expires: "never" } as const;
   const settings = jest.spyOn(Linking, "openSettings").mockResolvedValue(undefined);
