@@ -44,3 +44,9 @@ Run `npm run test:backend` from the repository root for HTTP replay. Run
 `npm ci --prefix backend` to install the configured Blob adapter. Without
 storage credentials the local server reports unavailable on `/health`;
 `/healthz` remains its existing process-only check.
+
+Run `npm run typecheck:storage --prefix backend` from the repository root
+to check the Blob adapter with strict JavaScript type checking. Reads expose
+decoded snapshots as `unknown` because storage does not validate their shape.
+The check covers `backend/blob-store.mjs` and runs in the Android release QA
+workflow after it installs the backend dependencies.
