@@ -96,7 +96,7 @@ async function request(token: string, order?: Order, id?: string): Promise<Snaps
   } finally { clearTimeout(timeout); }
 }
 
-export function useServerMarket(active: boolean) {
+export function useServerMarket(active: boolean, finishLiveReset: () => Promise<void>) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [status, setStatus] = useState("");
   const [pending, setPending] = useState<PendingOrder>();
@@ -154,19 +154,28 @@ export function useServerMarket(active: boolean) {
         return false;
       }
       let current = latest.current;
+      const retryingReset = saved?.kind === "reset" && command?.kind === "reset";
       if (!current || saved || !command) {
         const fresh = await request(token, undefined, saved?.id);
         publish(fresh);
         current = fresh;
-        if (saved && (fresh.applied || fresh.version > saved.version)) {
+        if (saved && fresh.applied) {
+          await finishApplied(saved);
+          saved = undefined;
+          if (!command || retryingReset) return true;
+        } else if (saved?.kind === "reset" && fresh.version > saved.version && !definitivelyUnapplied(fresh, saved.version)) {
+          setPending(saved);
+          setStatus("Reset result is unknown. Reconnect to check again.");
+          return false;
+        } else if (saved && fresh.version > saved.version) {
           await AsyncStorage.removeItem(LIVE_PENDING_ORDER_KEY);
           saved = undefined;
         }
         setPending(saved);
       }
 
-      if (saved && !command && (saved.kind === "reset" || ("portId" in saved && saved.portId === retryAt))) {
-        if (!enabled.current || (permitted && !permitted())) return false;
+      if (saved && (retryingReset || !command) && (saved.kind === "reset" || saved.portId === retryAt)) {
+        if (!enabled.current || (saved.kind !== "reset" && permitted && !permitted())) return false;
         return await submit(saved);
       } else if (saved) {
         setStatus("An order is pending. Reconnect and retry it from the same port.");
@@ -181,21 +190,34 @@ export function useServerMarket(active: boolean) {
 
       return false;
 
+      async function finishApplied(order: Order) {
+        // Keep the confirmed order available for recovery until its local reset is durable.
+        if (order.kind === "reset") await finishLiveReset();
+        await AsyncStorage.removeItem(LIVE_PENDING_ORDER_KEY);
+        setPending(undefined);
+      }
+
       async function submit(order: Order) {
         try {
           publish(await request(token!, order));
-          await AsyncStorage.removeItem(LIVE_PENDING_ORDER_KEY);
-          setPending(undefined);
+          await finishApplied(order);
           return true;
         } catch (error) {
           if (error instanceof MarketError && error.status < 500) {
             const fresh = await request(token!, undefined, order.id);
             publish(fresh);
-            if (fresh.applied || fresh.version > order.version || error.status === 400 || error.status === 422) {
+            if (fresh.applied) {
+              await finishApplied(order);
+              return true;
+            }
+            if (order.kind === "reset" && fresh.version > order.version && !definitivelyUnapplied(fresh, order.version)) {
+              setStatus("Reset result is unknown. Reconnect to check again.");
+              return false;
+            }
+            if (fresh.version > order.version || error.status === 400 || error.status === 422) {
               await AsyncStorage.removeItem(LIVE_PENDING_ORDER_KEY);
               setPending(undefined);
             }
-            if (fresh.applied) return true;
           }
           throw error;
         }
@@ -208,7 +230,7 @@ export function useServerMarket(active: boolean) {
       running.current = false;
       setBusy(false);
     }
-  }, []);
+  }, [finishLiveReset]);
 
   useEffect(() => {
     if (active) void perform();
