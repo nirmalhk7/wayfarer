@@ -42,6 +42,7 @@ jobs:
         run: |
           npm ci --prefix mobile
           npm ci --prefix backend
+          npm --prefix backend run typecheck:storage
           sudo apt-get update -qq
           sudo apt-get install -y python3-gdal python3-venv
           /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/atlas-python"
