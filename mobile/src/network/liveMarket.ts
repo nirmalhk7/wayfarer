@@ -2,17 +2,12 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Crypto from "expo-crypto";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { COMMODITIES, type Encounter, type MarketQuote, type PlayerState, type TradeReceipt } from "../game/engine";
+import { COMMODITIES } from "../game/engine";
 import type { LiveContactChoice } from "../game/liveEncounters";
+import { readLiveSnapshot } from "../persistence";
 import { preserveUnreadableValue } from "../preserveUnreadableValue";
 
-type Snapshot = {
-  version: number;
-  player: PlayerState;
-  markets: { id: string; market: MarketQuote[] }[];
-  pendingLiveEncounter: Encounter | null;
-  lastTrade: TradeReceipt | null;
-};
+type Snapshot = NonNullable<ReturnType<typeof readLiveSnapshot>>;
 
 type Command = { kind: "reset" } | ({ portId: string } & (
   | { kind: "arrive" }
@@ -73,7 +68,9 @@ class MarketError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 
-async function request(token: string, order?: Order, id?: string): Promise<Snapshot & { applied?: boolean }> {
+type ReceiptQuery = { id?: string; version?: number };
+
+async function request(token: string, order?: Order, receipt?: ReceiptQuery) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12_000);
   try {
@@ -82,17 +79,21 @@ async function request(token: string, order?: Order, id?: string): Promise<Snaps
       headers: {
         Authorization: "Bearer " + token,
         ...(order ? { "Content-Type": "application/json" } : {}),
-        ...(id ? { "X-Wayfarer-Command": id } : {}),
+        ...(receipt?.id ? { "X-Wayfarer-Command": receipt.id } : {}),
       },
       body: order ? JSON.stringify(order) : undefined,
       signal: controller.signal,
     });
     const data = await response.json();
     if (!response.ok) throw new MarketError(data.error ?? "Trade service unavailable", response.status);
-    if (!Number.isSafeInteger(data.version) || !data.player || !Array.isArray(data.markets)) {
+    const snapshot = readLiveSnapshot(data);
+    if (order && snapshot?.applied === false) throw new Error("Trade service unavailable");
+    // Every committed command increments the version, including a reset.
+    const submitted = order?.version ?? (snapshot?.applied ? receipt?.version : undefined);
+    if (!snapshot || (submitted !== undefined && snapshot.version <= submitted)) {
       throw new Error("Trade service unavailable");
     }
-    return data;
+    return snapshot;
   } finally { clearTimeout(timeout); }
 }
 
@@ -139,7 +140,7 @@ export function useServerMarket(active: boolean, finishLiveReset: () => Promise<
       if (encoded !== null && !saved) {
         setPending({ kind: "unreadable" });
         if (decoded?.id) {
-          const fresh = await request(token, undefined, decoded.id);
+          const fresh = await request(token, undefined, decoded);
           publish(fresh);
           if (fresh.applied !== true && !definitivelyUnapplied(fresh, decoded.version)) {
             setStatus("Unreadable order. Its result is unknown. Reconnect to check again.");
@@ -156,7 +157,7 @@ export function useServerMarket(active: boolean, finishLiveReset: () => Promise<
       let current = latest.current;
       const retryingReset = saved?.kind === "reset" && command?.kind === "reset";
       if (!current || saved || !command) {
-        const fresh = await request(token, undefined, saved?.id);
+        const fresh = await request(token, undefined, saved);
         publish(fresh);
         current = fresh;
         if (saved && fresh.applied) {
@@ -204,7 +205,7 @@ export function useServerMarket(active: boolean, finishLiveReset: () => Promise<
           return true;
         } catch (error) {
           if (error instanceof MarketError && error.status < 500) {
-            const fresh = await request(token!, undefined, order.id);
+            const fresh = await request(token!, undefined, order);
             publish(fresh);
             if (fresh.applied) {
               await finishApplied(order);

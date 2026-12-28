@@ -790,7 +790,7 @@ test.each([false, true])("a failed Live reset respects the county reset marker (
   expect(await AsyncStorage.getItem(storageKeyForMode("live"))).toBe(LIVE_RESET_MARKER);
 });
 
-test.each(["retry", "relaunch", "reconnect"] as const)("a committed server reset clears local Live data on %s", async (recovery) => {
+test.each(["retry", "relaunch", "reconnect", "stale response", "negative acknowledgement"] as const)("a committed server reset clears local Live data on %s", async (recovery) => {
   const original = process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL;
   process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL = "https://wayfarer.example.test";
   const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
@@ -804,6 +804,11 @@ test.each(["retry", "relaunch", "reconnect"] as const)("a committed server reset
       const order = JSON.parse(String(options.body));
       expect(order.kind).toBe("reset");
       resetId = order.id;
+      if (recovery === "stale response" || recovery === "negative acknowledgement") {
+        const result = recovery === "stale response" ? { version: order.version } : { version: order.version + 1, applied: false };
+        return { ok: true, json: async () => ({ ...result, player: createCountyCampaign().player,
+          markets: [], pendingLiveEncounter: null, lastTrade: null }) } as Response;
+      }
       throw new Error("Connection closed after the server committed the reset");
     }
     const receipt = (options?.headers as Record<string, string>)["X-Wayfarer-Command"];
@@ -844,7 +849,16 @@ test.each(["retry", "relaunch", "reconnect"] as const)("a committed server reset
   }
 });
 
-test("an evicted reset receipt keeps the pending reset for review", async () => {
+test.each([
+  { reason: "evicted", version: 2, applied: false },
+  { reason: "non-boolean", version: 1, applied: "false" },
+  { reason: "unchanged version", version: 0, applied: true },
+  { reason: "missing cargo", version: 1, applied: true, player: {} },
+  { reason: "missing market", version: 1, applied: true, markets: [null] },
+  { reason: "invalid quote", version: 1, applied: true, markets: [{ id: "county:06081", market: [null] }] },
+  { reason: "invalid trade", version: 1, applied: true, lastTrade: {} },
+  { reason: "invalid contact", version: 1, applied: true, pendingLiveEncounter: {} },
+])("a suspect reset receipt keeps the pending reset for review ($reason)", async ({ reason: _reason, ...response }) => {
   const original = process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL;
   process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL = "https://wayfarer.example.test";
   const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
@@ -855,13 +869,14 @@ test("an evicted reset receipt keeps the pending reset for review", async () => 
   await AsyncStorage.setItem("wayfarer.mobile.server-market.session.v1", "a".repeat(64));
   await AsyncStorage.setItem(pendingKey, JSON.stringify(order));
   const request = jest.spyOn(globalThis, "fetch").mockResolvedValue({ ok: true, json: async () => ({
-    version: 2, applied: false, player: createCountyCampaign().player,
-    markets: [], pendingLiveEncounter: null, lastTrade: null,
+    player: createCountyCampaign().player, markets: [], pendingLiveEncounter: null, lastTrade: null, ...response,
   }) } as Response);
   try {
     await render(<RegisteredApp />);
-    await waitFor(() => expect(request).toHaveBeenCalled());
-    await waitFor(async () => expect(await AsyncStorage.getItem(pendingKey)).toBe(JSON.stringify(order)));
+    await screen.findByRole("tab", { name: "Station" });
+    await tab("Station");
+    await screen.findByRole("button", { name: "Reconnect to trade server" });
+    expect(await AsyncStorage.getItem(pendingKey)).toBe(JSON.stringify(order));
     expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(local);
     expect(request.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(0);
   } finally {
@@ -1663,6 +1678,7 @@ test.each(["before commit", "after commit", "then damaged locally"] as const)("t
       player.credits -= 2 * ask;
       player.cargo.ion_fuel = 2;
       fuel.stock -= 2;
+      fuel.ask = Math.ceil(bidAfterBuy / 0.76);
       fuel.bid = bidAfterBuy;
       appliedIds.add(body.id);
       snapshot.lastTrade = { portId: base.id, quantity: 2, side: "buy", commodityId: "ion_fuel", unitPrice: ask, costBasis: 2 * ask };

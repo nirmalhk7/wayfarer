@@ -251,6 +251,34 @@ function readEncounter(value: unknown, knownPortIds: ReadonlySet<string>): Encou
   return { type, severity, portId };
 }
 
+function readLiveMarkets(values: unknown, ids: Set<string>) {
+  if (!Array.isArray(values)) return null;
+  const markets: { id: string; market: MarketQuote[] }[] = [];
+  for (const entry of values) {
+    if (!isRecord(entry) || typeof entry.id !== "string" || !PORT_ID.test(entry.id) || ids.has(entry.id)) return null;
+    const market = readMarket(entry.market);
+    if (!market) return null;
+    ids.add(entry.id);
+    markets.push({ id: entry.id, market });
+  }
+  return markets;
+}
+
+/** A Live response can authorize clearing a saved campaign. Validate it before publishing or settling it. */
+export function readLiveSnapshot(value: unknown) {
+  if (!isRecord(value) || !isNonNegativeInteger(value.version)) return null;
+  const { version, applied } = value;
+  if (applied !== undefined && typeof applied !== "boolean") return null;
+  const player = readPlayer(value.player);
+  const ids = new Set<string>();
+  const markets = readLiveMarkets(value.markets, ids);
+  if (!player || !markets) return null;
+  const pendingLiveEncounter = readEncounter(value.pendingLiveEncounter, ids);
+  const lastTrade = readTradeReceipt(value.lastTrade, ids);
+  if (pendingLiveEncounter === undefined || (value.lastTrade !== null && !lastTrade)) return null;
+  return { version, applied, player, markets, pendingLiveEncounter, lastTrade };
+}
+
 function readGameState(value: unknown): GameState | null {
   if (!isRecord(value) || value.version !== 1 || !isNonEmptyString(value.seed)) return null;
   const origin = readCoordinates(value.origin);
