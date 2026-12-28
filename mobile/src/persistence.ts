@@ -251,17 +251,23 @@ function readEncounter(value: unknown, knownPortIds: ReadonlySet<string>): Encou
   return { type, severity, portId };
 }
 
-function readLiveMarkets(values: unknown, ids: Set<string>) {
+function readUniquePorts<T extends { id: string }>(values: unknown, read: (value: unknown) => T | null) {
   if (!Array.isArray(values)) return null;
-  const markets: { id: string; market: MarketQuote[] }[] = [];
-  for (const entry of values) {
-    if (!isRecord(entry) || typeof entry.id !== "string" || !PORT_ID.test(entry.id) || ids.has(entry.id)) return null;
-    const market = readMarket(entry.market);
-    if (!market) return null;
-    ids.add(entry.id);
-    markets.push({ id: entry.id, market });
+  const ports: T[] = [];
+  const ids = new Set<string>();
+  for (const value of values) {
+    const port = read(value);
+    if (!port || ids.has(port.id)) return null;
+    ids.add(port.id);
+    ports.push(port);
   }
-  return markets;
+  return { ports, ids };
+}
+
+function readLiveMarket(value: unknown) {
+  if (!isRecord(value) || typeof value.id !== "string" || !PORT_ID.test(value.id)) return null;
+  const market = readMarket(value.market);
+  return market ? { id: value.id, market } : null;
 }
 
 /** A Live response can authorize clearing a saved campaign. Validate it before publishing or settling it. */
@@ -270,9 +276,9 @@ export function readLiveSnapshot(value: unknown) {
   const { version, applied } = value;
   if (applied !== undefined && typeof applied !== "boolean") return null;
   const player = readPlayer(value.player);
-  const ids = new Set<string>();
-  const markets = readLiveMarkets(value.markets, ids);
-  if (!player || !markets) return null;
+  const savedMarkets = readUniquePorts(value.markets, readLiveMarket);
+  if (!player || !savedMarkets) return null;
+  const { ports: markets, ids } = savedMarkets;
   const pendingLiveEncounter = readEncounter(value.pendingLiveEncounter, ids);
   const lastTrade = readTradeReceipt(value.lastTrade, ids);
   if (pendingLiveEncounter === undefined || (value.lastTrade !== null && !lastTrade)) return null;
@@ -282,16 +288,9 @@ export function readLiveSnapshot(value: unknown) {
 function readGameState(value: unknown): GameState | null {
   if (!isRecord(value) || value.version !== 1 || !isNonEmptyString(value.seed)) return null;
   const origin = readCoordinates(value.origin);
-  if (!origin || !Array.isArray(value.ports)) return null;
-
-  const ports: Starport[] = [];
-  const portIds = new Set<string>();
-  for (const candidate of value.ports) {
-    const port = readPort(candidate);
-    if (!port || portIds.has(port.id)) return null;
-    portIds.add(port.id);
-    ports.push(port);
-  }
+  const savedPorts = readUniquePorts(value.ports, readPort);
+  if (!origin || !savedPorts) return null;
+  const { ports, ids: portIds } = savedPorts;
 
   const { mapId } = value;
   const county = mapId === COUNTY_CAMPAIGN_ID;
