@@ -6,7 +6,7 @@ import { createAtlasLoader } from "../src/atlas/loader";
 
 export const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
-function ring(points: number[][]) {
+export function ring(points: number[][]) {
   const previous = [0, 0];
   let result = "";
   for (const [x, y] of points) {

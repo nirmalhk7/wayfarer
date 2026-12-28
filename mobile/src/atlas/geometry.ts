@@ -38,23 +38,27 @@ function decodeRing(encoded: string): Float64Array {
       shift += 5;
     }
     // The final two digits can exceed the width of bitwise arithmetic.
-    if (shift === 30 && chunk >= 0 && chunk <= 63) {
-      value += (chunk & 31) * 2 ** 30;
-      if (chunk >= 32) {
-        chunk = encoded.charCodeAt(index++) - 63;
-        if (!(chunk >= 0 && chunk < 32)) throw new RangeError("Invalid boundary encoding");
-        value += chunk * 2 ** 35;
-      }
-      return value % 2 ? -(value + 1) / 2 : value / 2;
+    if (!(chunk >= 0 && chunk <= 63)) throw new RangeError("Invalid boundary encoding");
+    value += (chunk & 31) * 2 ** 30;
+    if (chunk >= 32) {
+      chunk = encoded.charCodeAt(index++) - 63;
+      if (!(chunk >= 0 && chunk < 32)) throw new RangeError("Invalid boundary encoding");
+      value += chunk * 2 ** 35;
     }
-    throw new RangeError("Invalid boundary encoding");
+    return value % 2 ? -(value + 1) / 2 : value / 2;
   }
   let x = 0;
   let y = 0;
-  // Each coordinate consumes at least one character.
-  const ring = new Float64Array(encoded.length);
+  // Most atlas deltas use at least two characters. Reserve whole point pairs.
+  let ring = new Float64Array(2 * Math.ceil(encoded.length / 4));
   let length = 0;
   while (index < encoded.length) {
+    if (length === ring.length) {
+      // Even single-character deltas cannot exceed the remaining input length.
+      const expanded = new Float64Array(length + (encoded.length - index));
+      expanded.set(ring);
+      ring = expanded;
+    }
     x += readDelta();
     y += readDelta();
     if (Math.abs(x) > 181 * SCALE || Math.abs(y) > 91 * SCALE) throw new RangeError("Invalid boundary point");
