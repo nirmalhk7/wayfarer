@@ -8,7 +8,7 @@ import { compassRange } from "../src/game/compass";
 import { createCountyCampaign, recordCountyVisit } from "../src/game/countyCampaign";
 import { nearbyPorts, decodeTile, resolvePort, tileKey } from "../src/atlas/geometry";
 import { decodeGameState, encodeGameState } from "../src/persistence";
-import { atlasFixture } from "./atlas-fixture";
+import { atlasFixture, ring } from "./atlas-fixture";
 
 test("cached verified port data reopens offline and uncached regions grant no access", async () => {
   const data = atlasFixture();
@@ -81,4 +81,37 @@ test("holes remain outside and synthetic clipping edges never provide a bearing"
   assert.equal(resolvePort(tile, { latitude: .5, longitude: .35 }, 40).kind, "border");
   const noTrueEdges = { limits, ports: [{ port, limits, polygons: [[entire]] }] };
   assert.deepEqual(nearbyPorts(noTrueEdges, center), []);
+});
+
+function decodeTestRing(encoded: string) {
+  const limits = [-.25, -.25, 1.25, 1.25];
+  return decodeTile(JSON.stringify({
+    revision: "county2026-v1", tile: "0_0", limits,
+    ports: [["county:01001", "Sample", limits, [[encoded]]]],
+  }), "0_0").ports[0].polygons[0][0];
+}
+
+test("atlas rings retain every point when single-character deltas exhaust the initial buffer", () => {
+  const points = Array.from({ length: 64 }, (_, i) => [i / 10_000_000, i % 2 / 10_000_000]);
+  points.push(points[0]);
+  const dense = ring(points);
+  assert.deepEqual(decodeTestRing(dense), new Float64Array(points.flat()));
+  assert.throws(() => decodeTestRing(dense.slice(0, -1)), /Invalid boundary encoding/);
+});
+
+test("atlas rings reserve less space for multi-character deltas", () => {
+  const sparse = ring([[0, 0], [1, 0], [1, 1], [0, 0]]);
+  const decoded = decodeTestRing(sparse);
+  assert.ok(decoded instanceof Float64Array);
+  assert.ok(decoded.buffer.byteLength < sparse.length * Float64Array.BYTES_PER_ELEMENT);
+});
+
+test("atlas decoding preserves wide deltas and rejects truncated or overlong digits", () => {
+  const points = [[0, 0], [120, 0], [120, 1], [0, 0]];
+  assert.deepEqual(decodeTestRing(ring(points)), new Float64Array(points.flat()));
+  // A continuation with no payload encodes zero when terminated by '?'.
+  assert.deepEqual(decodeTestRing("_".repeat(7) + "?".repeat(8)), new Float64Array(8));
+  for (const invalid of ["!", "______!", "_______", "________?"]) {
+    assert.throws(() => decodeTestRing(invalid), /Invalid boundary encoding/);
+  }
 });
