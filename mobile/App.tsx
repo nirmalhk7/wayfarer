@@ -94,6 +94,10 @@ async function clearRetiredLiveData() {
   ]);
 }
 
+async function archiveUnreadableSave(key: string, raw: string | null, save: GameState | null) {
+  if (raw !== null && !save) await preserveUnreadableValue(key, raw);
+}
+
 type Tab = "bridge" | "compass" | "market" | "ship";
 
 function Button({
@@ -381,7 +385,6 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
     createDockingCoordinator({ id: "port-0", coords: NORTH_COAST_ORIGIN }));
   const [tab, setTab] = useState<Tab>("bridge");
   const [stationPanel, setStationPanel] = useState<"contracts" | "trade">("contracts");
-  const [booting, setBooting] = useState(true);
   const [restoreFailed, setRestoreFailed] = useState(false);
   const [restoreAttempt, setRestoreAttempt] = useState(0);
   const [liveRequested, setLiveRequested] = useState(false);
@@ -439,6 +442,7 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
     setNotice("LIVE GAME DATA RESET");
   }, []);
   const remote = useServerMarket(networkLive && saveReady, finishLiveReset);
+  const marketActionBlocked = remote.busy || !!remote.pending;
 
   const livePort = live.compassPosition ? live.presence.port : null;
   const serverGame = useMemo(() => {
@@ -511,26 +515,21 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
           trainingHarness ? AsyncStorage.getItem(storageKeyForMode("training")) : null,
           AsyncStorage.getItem(LEGACY_STORAGE_KEY),
         ]);
-        const resetPending = countyRaw === LIVE_RESET_MARKER
-          || (!countyRaw && (subdivisionRaw === LIVE_RESET_MARKER || (!subdivisionRaw && oldLiveRaw === LIVE_RESET_MARKER)));
+        const resetPending = (countyRaw || subdivisionRaw || oldLiveRaw) === LIVE_RESET_MARKER;
         if (resetPending) {
           await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, LIVE_RESET_MARKER);
           await clearRetiredLiveData();
         } else await stopLegacyPointTasks().catch(() => {});
         if (cancelled) return;
         const savedCounty = decodeGameState(countyRaw, "county-live");
-        if (!resetPending && countyRaw !== null && !savedCounty) {
-          await preserveUnreadableValue(COUNTY_LIVE_STORAGE_KEY, countyRaw);
-          if (cancelled) return;
-        }
+        await archiveUnreadableSave(COUNTY_LIVE_STORAGE_KEY, resetPending ? null : countyRaw, savedCounty);
+        if (cancelled) return;
         const previous = resetPending ? null : decodeGameState(subdivisionRaw, "subdivision-live")
           ?? decodeGameState(oldLiveRaw ?? legacyRaw, "live");
         const nextLive = savedCounty ?? (previous ? createCountyCampaign(previous) : initialCampaigns.live);
         const savedTraining = restoreTrainingGame(trainingRaw);
-        if (trainingRaw !== null && !savedTraining) {
-          await preserveUnreadableValue(storageKeyForMode("training"), trainingRaw);
-          if (cancelled) return;
-        }
+        await archiveUnreadableSave(storageKeyForMode("training"), trainingRaw, savedTraining);
+        if (cancelled) return;
         const nextTraining = savedTraining ?? initialCampaigns.training;
         campaignsRef.current = { live: nextLive, training: nextTraining };
         setCampaigns(campaignsRef.current);
@@ -539,7 +538,6 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
           setCoordinator(createDockingCoordinator({ id: nextTraining.ports[0].id, coords: nextTraining.origin }));
         }
         setSaveReady(true);
-        setBooting(false);
       } catch {
         if (!cancelled) setRestoreFailed(true);
       }
@@ -550,7 +548,7 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
 
   const walkPortId = live.eligible ? livePort?.id : undefined;
   useEffect(() => {
-    if (!networkLive || !walkPortId || !remote.snapshot || remote.busy || remote.pending || remote.status
+    if (!networkLive || !walkPortId || !remote.snapshot || marketActionBlocked || remote.status
       || serverGame.discoveredPortIds.includes(walkPortId)) return;
     void remote.perform({ kind: "arrive", portId: walkPortId }, undefined, () => live.eligiblePortId() === walkPortId);
   }, [networkLive, walkPortId, remote.snapshot, remote.busy, remote.pending, remote.status, remote.perform, serverGame, live.eligiblePortId]);
@@ -604,26 +602,24 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
     resetInProgress.current = true;
     setResetting(true);
     try {
-      if (target === "live") {
-        if (networkLive) {
-          const confirmed = await remote.perform({ kind: "reset" });
-          if (!confirmed) {
-            setNotice("RESET INCOMPLETE · RECONNECT TO THE TRADE SERVER");
-            return;
-          }
-        } else await finishLiveReset();
+      if (target === "live" && networkLive) {
+        if (await remote.perform({ kind: "reset" })) setResetMode(null);
+        else setNotice("RESET INCOMPLETE · RECONNECT TO THE TRADE SERVER");
       } else {
-        await trainingSaveQueue.current.writeThrough(null);
-        const fresh = initialCampaigns.training;
-        emptyTrainingSave.current = fresh;
-        setCampaigns((current) => ({ ...current, training: fresh }));
-        const port = fresh.ports[0];
-        setCoordinator(createDockingCoordinator({ id: port.id, coords: port.position }));
-        setTrainingPosition(fresh.origin);
-        setTrainingTarget(port.id);
-        setNotice("TRAINING GAME DATA RESET");
+        if (target === "live") await finishLiveReset();
+        else {
+          await trainingSaveQueue.current.writeThrough(null);
+          const fresh = initialCampaigns.training;
+          emptyTrainingSave.current = fresh;
+          setCampaigns((current) => ({ ...current, training: fresh }));
+          const port = fresh.ports[0];
+          setCoordinator(createDockingCoordinator({ id: port.id, coords: port.position }));
+          setTrainingPosition(fresh.origin);
+          setTrainingTarget(port.id);
+          setNotice("TRAINING GAME DATA RESET");
+        }
+        setResetMode(null);
       }
-      setResetMode(null);
     } catch {
       setNotice("RESET INCOMPLETE · TRY AGAIN");
     } finally {
@@ -632,14 +628,12 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
     }
   }
 
-  function mutate(action: (current: GameState) => GameState, success: string) {
-    if (resetInProgress.current || trainingSavingRef.current) return;
-    if (mode === "live" && (!live.eligiblePortId() || safeContact || contactSavingRef.current || liveMarketSavingRef.current)) return;
+  function mutateTraining(action: (current: GameState) => GameState, success: string) {
+    if (mode !== "training" || resetInProgress.current || trainingSavingRef.current) return;
     try {
-      const base = campaignsRef.current[mode];
+      const base = campaignsRef.current.training;
       const updated = action(base);
-      if (mode === "live") publishLiveCampaign(updated);
-      else setCampaigns((current) => current.training === base
+      setCampaigns((current) => current.training === base
         ? updateCampaign(current, "training", () => updated)
         : current);
       setNotice(success);
@@ -718,16 +712,17 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
     const order = { portId: dockedPort.id, commodityId: quote.commodityId, side, quantity };
     if (mode === "live" && (!livePort || live.eligiblePortId() !== order.portId)) return;
     if (networkLive) {
-      if (safeContact || remote.pending || remote.busy) return;
+      if (safeContact || marketActionBlocked) return;
       void remote.perform({
         ...order, kind: "trade", unitPrice: side === "buy" ? quote.ask : quote.bid,
       }, undefined, () => AppState.currentState === "active" && live.eligiblePortId() === order.portId);
       return;
     }
+    const sale = side === "sell" ? "Sale complete. Check your receipt." : undefined;
     if (mode === "training") {
       void saveDockedTrainingAction(
         (current) => trade(current, order),
-        side === "sell" ? "Sale complete. Check your receipt." : "Cargo loaded. Choose your next stop on the compass.",
+        sale ?? "Cargo loaded. Choose your next stop on the compass.",
         "Trade could not be saved. Try again.",
       ).then((saved) => {
         if (saved === true) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -738,7 +733,7 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
     void saveOfflineLiveMarketAction(
       order.portId,
       (current) => ({ ...trade({ ...current, dockedPortId: order.portId }, order), dockedPortId: null }),
-      side === "sell" ? "Sale complete. Check your receipt." : "Cargo loaded. Your hold travels with you.",
+      sale ?? "Cargo loaded. Your hold travels with you.",
       "Trade could not be saved. Try again.",
     );
   }
@@ -781,7 +776,7 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
     if (mode !== "live" || AppState.currentState !== "active" || resetInProgress.current || contactSavingRef.current || liveMarketSavingRef.current
       || live.eligiblePortId() !== contact.portId) return;
     if (networkLive) {
-      if (remote.pending || remote.busy) return;
+      if (marketActionBlocked) return;
       void remote.perform({ kind: "contact", portId: contact.portId, choice }, undefined,
         () => AppState.currentState === "active" && live.eligiblePortId() === contact.portId);
       return;
@@ -808,7 +803,7 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
   function installUpgrade(upgrade: "cargo" | "hull") {
     if (networkLive) {
       const portId = dockedPort?.id;
-      if (!portId || remote.pending || remote.busy) return;
+      if (!portId || marketActionBlocked) return;
       void remote.perform({ kind: "upgrade", portId, upgrade }, undefined,
         () => AppState.currentState === "active" && live.eligiblePortId() === portId);
       return;
@@ -819,11 +814,11 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
         success, "Upgrade could not be saved. Try again.");
       return;
     }
-    mutate((current) => buyUpgrade(current, upgrade), success);
+    mutateTraining((current) => buyUpgrade(current, upgrade), success);
   }
 
   function handleEncounter(choice: "run" | "pay" | "fight" | "help") {
-    mutate((current) => resolveEncounter(current, choice), `CONTACT RESOLVED · ${choice.toUpperCase()}`);
+    mutateTraining((current) => resolveEncounter(current, choice), `CONTACT RESOLVED · ${choice.toUpperCase()}`);
   }
 
   function startNavigation() {
@@ -840,7 +835,7 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
     }
   }
 
-  if (booting) {
+  if (!saveReady) {
     return (
       <SafeAreaView style={styles.bootScreen}>
         <StatusBar style="light" />
@@ -1041,7 +1036,7 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
                   <SectionHeader title="Trade counter" />
                   {dockedPort.market.map((quote) => (
                     <MarketRow key={mode + "-" + dockedPort.id + "-" + quote.commodityId}
-                      game={game} disabled={trainingSaving || liveMarketSaving || (networkLive && (remote.busy || !!remote.pending || !!remote.status))}
+                      game={game} disabled={trainingSaving || liveMarketSaving || (networkLive && (marketActionBlocked || !!remote.status))}
                       onOrder={(side, quantity) => executeTrade(quote, side, quantity)} quote={quote} />
                   ))}
                   <Text style={styles.spreadNote}>{networkLive ? "Orders use the latest verified server quote." : "Station prices are local to this save."}</Text>
@@ -1079,7 +1074,7 @@ function Wayfarer({ trainingHarness }: { trainingHarness: boolean }) {
                       {shortfall > 0 && <Text style={styles.upgradeCopy}>{shortfall} cr short</Text>}
                     </View>
                     <Button compact disabled={shortfall > 0 || liveMarketSaving || (mode === "live" && !dockedPort)
-                      || (networkLive && (remote.busy || !!remote.pending))} label="Install"
+                      || (networkLive && marketActionBlocked)} label="Install"
                       accessibilityLabel={`${label}, ${cost} credits`}
                       onPress={() => installUpgrade(id)} />
                   </View>
