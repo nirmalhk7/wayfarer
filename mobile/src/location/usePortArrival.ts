@@ -35,7 +35,8 @@ export function usePortArrival(enabled: boolean, attempt: number) {
 
     let run = 0;
     let removed = false;
-    let prompt = true;
+    let promptForLocation = true;
+    let promptForMotion = true;
     let lastTimestamp = -Infinity;
     let observations = 0;
     const walking = createWalkingVisit();
@@ -74,8 +75,6 @@ export function usePortArrival(enabled: boolean, attempt: number) {
 
     async function start() {
       const id = ++run;
-      const request = prompt;
-      prompt = false;
       publish({ ...paused, status: waiting });
       setMotion("Checking walking detection");
       async function startMotion() {
@@ -86,7 +85,10 @@ export function usePortArrival(enabled: boolean, attempt: number) {
           setMotion("Walking detection is unavailable on this device");
         };
         try {
-          const permission = request
+          // A location prompt can pause this run before the motion prompt starts.
+          const requestMotion = promptForMotion;
+          promptForMotion = false;
+          const permission = requestMotion
             ? await Location.requestMotionActivityPermissionsAsync()
             : await Location.getMotionActivityPermissionsAsync();
           if (removed || id !== run) return;
@@ -159,7 +161,9 @@ export function usePortArrival(enabled: boolean, attempt: number) {
         });
       };
       try {
-        const permission = request
+        const requestLocation = promptForLocation;
+        promptForLocation = false;
+        const permission = requestLocation
           ? await Location.requestForegroundPermissionsAsync()
           : await Location.getForegroundPermissionsAsync();
         if (removed || id !== run) return;

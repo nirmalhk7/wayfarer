@@ -75,12 +75,42 @@ jest.mock("expo-haptics", () => ({
   NotificationFeedbackType: { Error: "error" },
 }));
 
+const initialTradeUrl = process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL;
+
 beforeEach(() => { AppState.currentState = "active"; });
 
 afterEach(async () => {
   jest.restoreAllMocks();
+  if (initialTradeUrl === undefined) delete process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL;
+  else process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL = initialTradeUrl;
   await AsyncStorage.clear();
 });
+
+function mockLiveMarketOrigin() {
+  process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL = "https://wayfarer.example.test";
+}
+
+function syntheticMotion(kind: string): Location.MotionActivityObject["activities"] {
+  const kinds = ["automotive", "cycling", "running", "walking", "stationary", "unknown"];
+  return Object.fromEntries(kinds.map((name) => [
+    name, { detected: name === kind, confidence: name === kind ? 2 : 0 },
+  ])) as Location.MotionActivityObject["activities"];
+}
+
+async function walkFiveFixes(
+  motion: Location.MotionActivityCallback,
+  position: Location.LocationCallback,
+  nextFix: (step: number) => Location.LocationObject,
+) {
+  const activities = syntheticMotion("walking");
+  for (let step = 0; step <= 4; step++) {
+    const fix = nextFix(step);
+    await act(async () => {
+      motion({ activities, timestamp: fix.timestamp });
+      position(fix);
+    });
+  }
+}
 
 function press(name: string | RegExp) {
   return fireEvent.press(screen.getByRole("button", { name }));
@@ -173,8 +203,7 @@ test.each([
 ])(
   "the registered app can reconnect after $reason",
   async ({ raw, token }) => {
-    const original = process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL;
-    process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL = "https://wayfarer.example.test";
+    mockLiveMarketOrigin();
     const pendingKey = "wayfarer.mobile.server-market.pending.v1";
     if (token) await AsyncStorage.setItem("wayfarer.mobile.server-market.session.v1", token);
     await AsyncStorage.setItem(pendingKey, raw);
@@ -188,19 +217,14 @@ test.each([
       expect(options?.method).toBe("GET");
       return { ok: true, json: async () => snapshot } as Response;
     });
-    try {
-      const RegisteredApp = TrainingTestApp;
-      await render(<RegisteredApp />);
-      await screen.findByRole("switch", { name: "Training simulator" });
-      await fireEvent(screen.getByRole("switch", { name: "Training simulator" }), "valueChange", false);
-      await screen.findByText("721 CR");
-      expect(request).toHaveBeenCalledTimes(1);
-      expect(await AsyncStorage.getItem(pendingKey)).toBeNull();
-      await expectUnreadableArchive(pendingKey, raw);
-    } finally {
-      if (original === undefined) delete process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL;
-      else process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL = original;
-    }
+    const RegisteredApp = TrainingTestApp;
+    await render(<RegisteredApp />);
+    await screen.findByRole("switch", { name: "Training simulator" });
+    await fireEvent(screen.getByRole("switch", { name: "Training simulator" }), "valueChange", false);
+    await screen.findByText("721 CR");
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(await AsyncStorage.getItem(pendingKey)).toBeNull();
+    await expectUnreadableArchive(pendingKey, raw);
   },
 );
 
@@ -211,8 +235,7 @@ test.each([
   { receipt: false, version: 9, shouldClear: false },
   { receipt: undefined, version: 8, shouldClear: false },
 ])("malformed trade reconciles without replay: $receipt at version $version", async ({ receipt, version, shouldClear }) => {
-  const original = process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL;
-  process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL = "https://wayfarer.example.test";
+  mockLiveMarketOrigin();
   const pendingKey = "wayfarer.mobile.server-market.pending.v1";
   const id = "123e4567-e89b-42d3-a456-426614174000";
   const raw = JSON.stringify({ kind: "trade", id, version: 7, portId: "county:06081",
@@ -226,26 +249,21 @@ test.each([
       player: { credits: 721, cargoCapacity: 8, cargo: {}, hull: 3, maxHull: 3 },
       markets: [], pendingLiveEncounter: null, lastTrade: null }) } as Response;
   });
-  try {
-    const RegisteredApp = TrainingTestApp;
-    await render(<RegisteredApp />);
-    await screen.findByRole("switch", { name: "Training simulator" });
-    await fireEvent(screen.getByRole("switch", { name: "Training simulator" }), "valueChange", false);
-    await screen.findByText("721 CR");
-    await waitFor(async () => expect(await AsyncStorage.getItem(pendingKey)).toBe(shouldClear ? null : raw));
-    if (shouldClear) {
-      await expectUnreadableArchive(pendingKey, raw);
-      expect(request).toHaveBeenCalledTimes(1);
-    } else {
-      await tab("Station");
-      await screen.findByText("Unreadable order. Its result is unknown. Reconnect to check again.");
-      await press("Reconnect to trade server");
-      await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
-      expect(await AsyncStorage.getItem(pendingKey)).toBe(raw);
-    }
-  } finally {
-    if (original === undefined) delete process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL;
-    else process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL = original;
+  const RegisteredApp = TrainingTestApp;
+  await render(<RegisteredApp />);
+  await screen.findByRole("switch", { name: "Training simulator" });
+  await fireEvent(screen.getByRole("switch", { name: "Training simulator" }), "valueChange", false);
+  await screen.findByText("721 CR");
+  await waitFor(async () => expect(await AsyncStorage.getItem(pendingKey)).toBe(shouldClear ? null : raw));
+  if (shouldClear) {
+    await expectUnreadableArchive(pendingKey, raw);
+    expect(request).toHaveBeenCalledTimes(1);
+  } else {
+    await tab("Station");
+    await screen.findByText("Unreadable order. Its result is unknown. Reconnect to check again.");
+    await press("Reconnect to trade server");
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    expect(await AsyncStorage.getItem(pendingKey)).toBe(raw);
   }
 });
 
@@ -651,6 +669,33 @@ test("Station explains denied motion and opens settings without unlocking trade"
   expect(await campaign("live")).toBeNull();
 });
 
+test("Live still requests motion permission if the location prompt interrupts the first start", async () => {
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  let onAppState: ((state: typeof AppState.currentState) => void) | undefined;
+  jest.spyOn(AppState, "addEventListener").mockImplementation((event, listener) => {
+    if (event === "change") onAppState = listener;
+    return { remove: jest.fn() };
+  });
+  let grantLocation!: (value: Location.LocationPermissionResponse) => void;
+  jest.mocked(Location.requestForegroundPermissionsAsync).mockImplementationOnce(() => new Promise((resolve) => {
+    grantLocation = resolve;
+  }));
+  const grant = { ...mockMotionGrant, status: Location.PermissionStatus.GRANTED };
+  jest.mocked(Location.watchPositionAsync).mockResolvedValueOnce({ remove: jest.fn() });
+  jest.mocked(Location.getCurrentPositionAsync).mockResolvedValueOnce({
+    coords: { latitude: 37.5585, longitude: -122.2711, accuracy: 5,
+      altitude: null, altitudeAccuracy: null, speed: null, heading: null }, timestamp: Date.now(),
+  });
+  const motionRequests = jest.mocked(Location.requestMotionActivityPermissionsAsync).mock.calls.length;
+  await render(<RegisteredApp />);
+  await press("Start live navigation");
+  await act(async () => onAppState!("background"));
+  await act(async () => grantLocation(grant));
+  await act(async () => onAppState!("active"));
+  await screen.findByText("Arrived in San Mateo");
+  expect(Location.requestMotionActivityPermissionsAsync).toHaveBeenCalledTimes(motionRequests + 1);
+});
+
 test("Training starts without permission and an explicit denied Live start preserves a Training berth", async () => {
   const RegisteredApp = TrainingTestApp;
   const permissionCalls = jest.mocked(Location.requestForegroundPermissionsAsync).mock.calls.length;
@@ -710,6 +755,149 @@ test.each([false, true])("production opens Live and preserves a prior Training s
   expect(screen.queryByRole("button", { name: /^Buy/ })).toBeNull();
   expect(await AsyncStorage.getItem(trainingKey)).toBe(trainingRaw);
   expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(liveRaw);
+});
+
+test("production Live preserves unreadable county saves before falling back", async () => {
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const raw = "{\n  invalid county save \u2603";
+  await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, raw);
+  const write = jest.spyOn(AsyncStorage, "setItem");
+  const persist = write.getMockImplementation()!;
+  write.mockRejectedValueOnce(new Error("Archive unavailable"));
+
+  try {
+    await render(<RegisteredApp />);
+    await screen.findByText("LOCAL SAVE UNAVAILABLE");
+  } finally {
+    write.mockReset().mockImplementation(persist);
+  }
+  expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(raw);
+  await press("Retry local save");
+  await screen.findByRole("header", { name: "Find your port" });
+  const archive = await expectUnreadableArchive(COUNTY_LIVE_STORAGE_KEY, raw);
+
+  await tab("Hold");
+  await press("Reset Live game data");
+  await press("Confirm Live reset");
+  await screen.findByText("LIVE GAME DATA RESET");
+  expect(await AsyncStorage.getItem(archive)).toBeNull();
+});
+
+test.each([false, true])("a failed Live reset respects the county reset marker (written: %s)", async (marked) => {
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const game = recordCountyVisit(createCountyCampaign(), { id: "county:06081", name: "San Mateo" });
+  game.player.credits = 731;
+  const raw = encodeGameState(game);
+  await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, raw);
+  await render(<RegisteredApp />);
+  await tab("Hold");
+  const write = jest.spyOn(AsyncStorage, "setItem");
+  const persist = write.getMockImplementation()!;
+  if (marked) write.mockImplementationOnce(persist);
+  write.mockRejectedValueOnce(new Error("Reset write interrupted"));
+
+  await press("Reset Live game data");
+  await press("Confirm Live reset");
+  await screen.findByText("RESET INCOMPLETE · TRY AGAIN");
+  await press("Cancel");
+  expect(screen.getByText(marked ? "900 CR" : "731 CR")).toBeTruthy();
+  expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(marked ? LIVE_RESET_MARKER : raw);
+  await press("Reset Live game data");
+  await press("Confirm Live reset");
+  await screen.findByText("LIVE GAME DATA RESET");
+  expect(await AsyncStorage.getItem(storageKeyForMode("live"))).toBe(LIVE_RESET_MARKER);
+});
+
+test.each([
+  { name: "retry", result: undefined, method: "confirm" },
+  { name: "relaunch", result: undefined, method: "relaunch" },
+  { name: "reconnect", result: undefined, method: "reconnect" },
+  { name: "stale response", result: { version: 0 }, method: "confirm" },
+  { name: "negative acknowledgement", result: { version: 1, applied: false }, method: "confirm" },
+] as const)("a committed server reset clears local Live data on $name", async ({ result, method }) => {
+  mockLiveMarketOrigin();
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const local = encodeGameState(recordCountyVisit(createCountyCampaign(), { id: "county:06081", name: "San Mateo" }));
+  await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, local);
+  const pendingKey = "wayfarer.mobile.server-market.pending.v1";
+  let resetId: string | undefined;
+  const request = jest.spyOn(globalThis, "fetch").mockImplementation(async (_url, options) => {
+    if (options?.method === "POST") {
+      expect(resetId).toBeUndefined();
+      const order = JSON.parse(String(options.body));
+      expect(order.kind).toBe("reset");
+      resetId = order.id;
+      expect(order.version).toBe(0);
+      if (result) {
+        return { ok: true, json: async () => ({ ...result, player: createCountyCampaign().player,
+          markets: [], pendingLiveEncounter: null, lastTrade: null }) } as Response;
+      }
+      throw new Error("Connection closed after the server committed the reset");
+    }
+    const receipt = (options?.headers as Record<string, string>)["X-Wayfarer-Command"];
+    return { ok: true, json: async () => ({ version: resetId ? 1 : 0, applied: !!resetId && receipt === resetId,
+      player: { ...createCountyCampaign().player, credits: resetId ? 900 : 721 },
+      markets: [], pendingLiveEncounter: null, lastTrade: null }) } as Response;
+  });
+
+  const mounted = await render(<RegisteredApp />);
+  await screen.findByText("721 CR");
+  await tab("Hold");
+  await press("Reset Live game data");
+  await press("Confirm Live reset");
+  await screen.findByText("RESET INCOMPLETE · RECONNECT TO THE TRADE SERVER");
+  expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(local);
+  expect(await AsyncStorage.getItem(pendingKey)).toContain(resetId);
+
+  const recover = {
+    relaunch: async () => {
+      await mounted.unmount();
+      await render(<RegisteredApp />);
+    },
+    reconnect: async () => {
+      await press("Cancel");
+      await tab("Station");
+      await press("Reconnect to trade server");
+    },
+    confirm: async () => { await press("Confirm Live reset"); },
+  };
+  await recover[method]();
+  await screen.findByText("LIVE GAME DATA RESET");
+  await waitFor(async () => {
+    expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(LIVE_RESET_MARKER);
+    expect(await AsyncStorage.getItem(pendingKey)).toBeNull();
+  });
+  expect(request.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(1);
+});
+
+test.each([
+  { reason: "evicted", version: 2, applied: false },
+  { reason: "non-boolean", version: 1, applied: "false" },
+  { reason: "unchanged version", version: 0, applied: true },
+  { reason: "missing cargo", version: 1, applied: true, player: {} },
+  { reason: "missing market", version: 1, applied: true, markets: [null] },
+  { reason: "invalid quote", version: 1, applied: true, markets: [{ id: "county:06081", market: [null] }] },
+  { reason: "invalid trade", version: 1, applied: true, lastTrade: {} },
+  { reason: "invalid contact", version: 1, applied: true, pendingLiveEncounter: {} },
+])("a suspect reset receipt keeps the pending reset for review ($reason)", async ({ reason: _reason, ...response }) => {
+  mockLiveMarketOrigin();
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const local = encodeGameState(recordCountyVisit(createCountyCampaign(), { id: "county:06081", name: "San Mateo" }));
+  const pendingKey = "wayfarer.mobile.server-market.pending.v1";
+  const order = { kind: "reset", version: 0, id: "00000000-0000-4000-8000-000000000001" };
+  await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, local);
+  await AsyncStorage.setItem("wayfarer.mobile.server-market.session.v1", "a".repeat(64));
+  await AsyncStorage.setItem(pendingKey, JSON.stringify(order));
+  const request = jest.spyOn(globalThis, "fetch").mockResolvedValue({ ok: true, json: async () => ({
+    player: createCountyCampaign().player, markets: [], pendingLiveEncounter: null, lastTrade: null, ...response,
+  }) } as Response);
+  await render(<RegisteredApp />);
+  await screen.findByRole("tab", { name: "Station" });
+  await tab("Station");
+  await screen.findByRole("button", { name: "Reconnect to trade server" });
+  expect(await AsyncStorage.getItem(pendingKey)).toBe(JSON.stringify(order));
+  expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(local);
+  expect(request.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(0);
 });
 
 test.each(["denied", "services off", "no fix"] as const)("production keeps markets closed with GPS %s", async (problem) => {
@@ -773,16 +961,11 @@ test.each(["commits", "fails"] as const)("production Live waits for storage befo
     motion = callback;
     return { remove: jest.fn() };
   });
-  const activities = Object.fromEntries(["automotive", "cycling", "running", "walking", "stationary", "unknown"]
-    .map((name) => [name, { detected: name === "walking", confidence: name === "walking" ? 2 : 0 }])) as Location.MotionActivityObject["activities"];
-  async function walk(point: typeof foster) {
-    for (let segment = 0; segment <= 4; segment++) {
+  function walk(point: typeof foster) {
+    return walkFiveFixes(motion, position, (step) => {
       now += 5_000;
-      await act(async () => {
-        motion({ activities, timestamp: now });
-        position(fix({ ...point, latitude: point.latitude + segment * 0.000068 }));
-      });
-    }
+      return fix({ ...point, latitude: point.latitude + step * 0.000068 });
+    });
   }
 
   const mounted = await render(<RegisteredApp />);
@@ -853,6 +1036,63 @@ test.each(["commits", "fails"] as const)("production Live waits for storage befo
   expect(network).not.toHaveBeenCalled();
 });
 
+test("production Live acknowledges a ship upgrade only after it is saved", async () => {
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  const before = recordCountyVisit(createCountyCampaign(), { id: "county:06081", name: "San Mateo" });
+  await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, encodeGameState(before));
+  const network = jest.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline test"));
+  let now = 5_000_000;
+  jest.spyOn(Date, "now").mockImplementation(() => now);
+  const fix = (step: number): Location.LocationObject => ({
+    coords: { latitude: 37.5585 + step * 0.000068, longitude: -122.2711, accuracy: 5,
+      altitude: null, altitudeAccuracy: null, speed: 1.5, heading: null }, timestamp: now,
+  });
+  jest.mocked(Location.requestForegroundPermissionsAsync).mockResolvedValueOnce({
+    ...mockMotionGrant, status: Location.PermissionStatus.GRANTED,
+  });
+  jest.mocked(Location.getCurrentPositionAsync).mockResolvedValueOnce(fix(0));
+  jest.mocked(Location.watchPositionAsync).mockResolvedValueOnce({ remove: jest.fn() });
+
+  const mounted = await render(<RegisteredApp />);
+  await press("Start live navigation");
+  await screen.findByText("Walk inside this port to log a visit and unlock its market");
+  const position = jest.mocked(Location.watchPositionAsync).mock.calls.at(-1)![1];
+  const motion = jest.mocked(Location.watchMotionActivityAsync).mock.calls.at(-1)![0];
+  await walkFiveFixes(motion, position, (step) => {
+    now += 5_000;
+    return fix(step);
+  });
+  await tab("Hold");
+  const upgrade = "Install expanded cargo pods, 320 credits";
+  const install = () => screen.getByRole("button", { name: upgrade });
+  const write = jest.spyOn(AsyncStorage, "setItem");
+  const persist = write.getMockImplementation()!;
+  let reject!: (error: Error) => void;
+  write.mockClear().mockImplementationOnce(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
+
+  await press(upgrade);
+  expect(install()).toBeDisabled();
+  expect(screen.getByText("0/8")).toBeTruthy();
+  expect(screen.getByText("900 CR")).toBeTruthy();
+  expect(await campaign("live")).toEqual(before);
+  await press(upgrade);
+  expect(write).toHaveBeenCalledTimes(1);
+  await act(async () => reject(new Error("Storage unavailable")));
+  await screen.findByText("Upgrade could not be saved. Try again.");
+  expect(install()).toBeEnabled();
+  expect(await campaign("live")).toEqual(before);
+
+  write.mockImplementation(persist);
+  await press(upgrade);
+  await screen.findByText("CARGO PODS INSTALLED · 4 SLOTS ADDED");
+  expect((await campaign("live"))?.player).toEqual({ ...before.player, credits: 580, cargoCapacity: 12 });
+  await mounted.unmount();
+  await render(<RegisteredApp />);
+  expect(screen.getByText("580 CR")).toBeTruthy();
+  expect(screen.getByText("0/12")).toBeTruthy();
+  expect(network).not.toHaveBeenCalled();
+});
+
 test("Live reports drive-throughs, credits walking only and restores visits offline", async () => {
   const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
   const foster = { latitude: 37.5585, longitude: -122.2711 };
@@ -882,8 +1122,7 @@ test("Live reports drive-throughs, credits walking only and restores visits offl
   }
   async function activity(kind: Location.MotionActivityType) {
     const motion = jest.mocked(Location.watchMotionActivityAsync).mock.calls.at(-1)![0];
-    const activities = Object.fromEntries(["automotive", "cycling", "running", "walking", "stationary", "unknown"]
-      .map((name) => [name, { detected: kind === name, confidence: kind === name ? 2 : 0 }])) as Location.MotionActivityObject["activities"];
+    const activities = syntheticMotion(kind);
     await act(async () => motion({ activities, timestamp: now }));
   }
   async function walk(point: typeof foster) {
@@ -1065,8 +1304,7 @@ test.each(contacts.flatMap((contact) => (["Evade", "Stop", "Surrender", "Fight"]
   let location: Location.LocationCallback;
   let motion: Location.MotionActivityCallback;
   const pushMotion = async (kind: string, timestamp = now) => {
-    const activities = Object.fromEntries(["automotive", "cycling", "running", "walking", "stationary", "unknown"]
-      .map((key) => [key, { detected: key === kind, confidence: key === kind ? 2 : 0 }])) as Location.MotionActivityObject["activities"];
+    const activities = syntheticMotion(kind);
     await act(async () => motion({ activities, timestamp }));
   };
   function allow(request = true) {
@@ -1291,15 +1529,10 @@ if (releasePhase) test("Live order survives application process death", async ()
   await press("Start live navigation");
   await screen.findByText("Arrived in San Mateo");
   const walking = jest.mocked(Location.watchMotionActivityAsync).mock.calls.at(-1)![0];
-  const activities = Object.fromEntries(["automotive", "cycling", "running", "walking", "stationary", "unknown"]
-    .map((name) => [name, { detected: name === "walking", confidence: name === "walking" ? 2 : 0 }])) as Location.MotionActivityObject["activities"];
-  for (let step = 0; step <= 4; step++) {
+  await walkFiveFixes(walking, listener, (step) => {
     now += 5_000;
-    await act(async () => {
-      walking({ activities, timestamp: now });
-      listener(fix(step));
-    });
-  }
+    return fix(step);
+  });
   await tab("Station");
   if (releasePhase === "interrupt") {
     await screen.findByRole("button", { name: /^Buy Ion Fuel,/ });
@@ -1386,8 +1619,7 @@ if (releasePhase) test("Live order survives application process death", async ()
 
 
 test.each(["before commit", "after commit", "then damaged locally"] as const)("the registered Live app handles a buy interrupted %s", async (interrupted) => {
-  const original = process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL;
-  process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL = "https://wayfarer.example.test";
+  mockLiveMarketOrigin();
   const time = jest.spyOn(Date, "now");
   let now = 8_000_000;
   time.mockImplementation(() => now);
@@ -1443,6 +1675,7 @@ test.each(["before commit", "after commit", "then damaged locally"] as const)("t
       player.credits -= 2 * ask;
       player.cargo.ion_fuel = 2;
       fuel.stock -= 2;
+      fuel.ask = Math.ceil(bidAfterBuy / 0.76);
       fuel.bid = bidAfterBuy;
       appliedIds.add(body.id);
       snapshot.lastTrade = { portId: base.id, quantity: 2, side: "buy", commodityId: "ion_fuel", unitPrice: ask, costBasis: 2 * ask };
@@ -1464,68 +1697,58 @@ test.each(["before commit", "after commit", "then damaged locally"] as const)("t
     return { ok: true, json: async () => response } as Response;
   });
 
-  try {
-    const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
-    await render(<RegisteredApp />);
-    await press("Start live navigation");
-    await screen.findByText("Arrived in San Mateo");
-    const walk = jest.mocked(Location.watchMotionActivityAsync).mock.calls.at(-1)![0];
-    const activities = Object.fromEntries(["automotive", "cycling", "running", "walking", "stationary", "unknown"]
-      .map((name) => [name, { detected: name === "walking", confidence: name === "walking" ? 2 : 0 }])) as Location.MotionActivityObject["activities"];
-    for (let step = 0; step <= 4; step++) {
-      now += 5_000;
-      await act(async () => {
-        walk({ activities, timestamp: now });
-        listener!(fix(step));
-      });
-    }
-    await tab("Station");
-    await screen.findByRole("button", { name: `Buy Ion Fuel, ${ask} credits` });
-    await fireEvent.changeText(screen.getByLabelText("Ion Fuel units"), "2");
-    await press(`Buy Ion Fuel, ${2 * ask} credits`);
-    await screen.findByText("Connect to the trade server to use Live markets.");
-    expect(screen.getByText(new RegExp(`^Stock ${stock} · In hold 0 ·`))).toBeTruthy();
-    expect(screen.getByText(`Concourse · ${startingCredits} CR available`)).toBeTruthy();
-    expect(screen.queryByText("Last trade receipt")).toBeNull();
-    expect(screen.getByRole("button", { name: `Buy Ion Fuel, ${2 * ask} credits` })).toBeDisabled();
-    expect(await AsyncStorage.getItem(pendingKey)).toBe(buyRequests[0]);
-    if (interrupted === "then damaged locally") {
-      const damaged = JSON.parse(buyRequests[0]);
-      delete damaged.quantity;
-      const raw = JSON.stringify(damaged);
-      await AsyncStorage.setItem(pendingKey, raw);
-      await press("Reconnect to trade server");
-      await screen.findByText("Unreadable order. Its result is unknown. Reconnect to check again.");
-      expect(buyRequests).toHaveLength(1);
-      expect(receiptLookups).toEqual([damaged.id]);
-      expect(await AsyncStorage.getItem(pendingKey)).toBe(raw);
-      // A competing write now occupies the one possible version for this command.
-      snapshot.version++;
-      await press("Reconnect to trade server");
-      await waitFor(async () => expect(await AsyncStorage.getItem(pendingKey)).toBeNull());
-      await expectUnreadableArchive(pendingKey, raw);
-      expect(buyRequests).toHaveLength(1);
-      expect(receiptLookups).toEqual([damaged.id, damaged.id]);
-      expect(player.credits).toBe(startingCredits);
-      return;
-    }
+  const [[RegisteredApp]] = jest.mocked(registerRootComponent).mock.calls;
+  await render(<RegisteredApp />);
+  await press("Start live navigation");
+  await screen.findByText("Arrived in San Mateo");
+  const walk = jest.mocked(Location.watchMotionActivityAsync).mock.calls.at(-1)![0];
+  await walkFiveFixes(walk, listener!, (step) => {
+    now += 5_000;
+    return fix(step);
+  });
+  await tab("Station");
+  await screen.findByRole("button", { name: `Buy Ion Fuel, ${ask} credits` });
+  await fireEvent.changeText(screen.getByLabelText("Ion Fuel units"), "2");
+  await press(`Buy Ion Fuel, ${2 * ask} credits`);
+  await screen.findByText("Connect to the trade server to use Live markets.");
+  expect(screen.getByText(new RegExp(`^Stock ${stock} · In hold 0 ·`))).toBeTruthy();
+  expect(screen.getByText(`Concourse · ${startingCredits} CR available`)).toBeTruthy();
+  expect(screen.queryByText("Last trade receipt")).toBeNull();
+  expect(screen.getByRole("button", { name: `Buy Ion Fuel, ${2 * ask} credits` })).toBeDisabled();
+  expect(await AsyncStorage.getItem(pendingKey)).toBe(buyRequests[0]);
+  if (interrupted === "then damaged locally") {
+    const damaged = JSON.parse(buyRequests[0]);
+    delete damaged.quantity;
+    const raw = JSON.stringify(damaged);
+    await AsyncStorage.setItem(pendingKey, raw);
     await press("Reconnect to trade server");
-    await screen.findByText("Bought 2 × Ion Fuel at San Mateo");
-    expect(screen.getByText(new RegExp(`^Stock ${stock - 2} · In hold 2 ·`))).toBeTruthy();
-    expect(screen.getByText(`Concourse · ${startingCredits - 2 * ask} CR available`)).toBeTruthy();
-    expect(buyRequests).toEqual(Array(interrupted === "before commit" ? 2 : 1).fill(buyRequests[0]));
-    expect(receiptLookups).toEqual([JSON.parse(buyRequests[0]).id]);
+    await screen.findByText("Unreadable order. Its result is unknown. Reconnect to check again.");
+    expect(buyRequests).toHaveLength(1);
+    expect(receiptLookups).toEqual([damaged.id]);
+    expect(await AsyncStorage.getItem(pendingKey)).toBe(raw);
+    // A competing write now occupies the one possible version for this command.
+    snapshot.version++;
+    await press("Reconnect to trade server");
     await waitFor(async () => expect(await AsyncStorage.getItem(pendingKey)).toBeNull());
-
-    await fireEvent.changeText(screen.getByLabelText("Ion Fuel units"), "1");
-    await press(`Sell Ion Fuel, ${bidAfterBuy} credits`);
-    await screen.findByText("Sold 1 × Ion Fuel at San Mateo");
-    expect(screen.getByText(new RegExp(`^Stock ${stock - 1} · In hold 1 ·`))).toBeTruthy();
-    expect(screen.getByText(`Concourse · ${startingCredits - 2 * ask + bidAfterBuy} CR available`)).toBeTruthy();
-    await waitFor(async () => expect(await AsyncStorage.getItem(pendingKey)).toBeNull());
-    expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBeNull();
-  } finally {
-    if (original === undefined) delete process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL;
-    else process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL = original;
+    await expectUnreadableArchive(pendingKey, raw);
+    expect(buyRequests).toHaveLength(1);
+    expect(receiptLookups).toEqual([damaged.id, damaged.id]);
+    expect(player.credits).toBe(startingCredits);
+    return;
   }
+  await press("Reconnect to trade server");
+  await screen.findByText("Bought 2 × Ion Fuel at San Mateo");
+  expect(screen.getByText(new RegExp(`^Stock ${stock - 2} · In hold 2 ·`))).toBeTruthy();
+  expect(screen.getByText(`Concourse · ${startingCredits - 2 * ask} CR available`)).toBeTruthy();
+  expect(buyRequests).toEqual(Array(interrupted === "before commit" ? 2 : 1).fill(buyRequests[0]));
+  expect(receiptLookups).toEqual([JSON.parse(buyRequests[0]).id]);
+  await waitFor(async () => expect(await AsyncStorage.getItem(pendingKey)).toBeNull());
+
+  await fireEvent.changeText(screen.getByLabelText("Ion Fuel units"), "1");
+  await press(`Sell Ion Fuel, ${bidAfterBuy} credits`);
+  await screen.findByText("Sold 1 × Ion Fuel at San Mateo");
+  expect(screen.getByText(new RegExp(`^Stock ${stock - 1} · In hold 1 ·`))).toBeTruthy();
+  expect(screen.getByText(`Concourse · ${startingCredits - 2 * ask + bidAfterBuy} CR available`)).toBeTruthy();
+  await waitFor(async () => expect(await AsyncStorage.getItem(pendingKey)).toBeNull());
+  expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBeNull();
 });

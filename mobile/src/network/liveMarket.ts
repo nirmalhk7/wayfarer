@@ -2,17 +2,12 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Crypto from "expo-crypto";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { COMMODITIES, type Encounter, type MarketQuote, type PlayerState, type TradeReceipt } from "../game/engine";
+import { COMMODITIES } from "../game/engine";
 import type { LiveContactChoice } from "../game/liveEncounters";
+import { readLiveSnapshot } from "../persistence";
 import { preserveUnreadableValue } from "../preserveUnreadableValue";
 
-type Snapshot = {
-  version: number;
-  player: PlayerState;
-  markets: { id: string; market: MarketQuote[] }[];
-  pendingLiveEncounter: Encounter | null;
-  lastTrade: TradeReceipt | null;
-};
+type Snapshot = NonNullable<ReturnType<typeof readLiveSnapshot>>;
 
 type Command = { kind: "reset" } | ({ portId: string } & (
   | { kind: "arrive" }
@@ -35,7 +30,10 @@ const sessionKey = "wayfarer.mobile.server-market.session.v1";
 export const LIVE_PENDING_ORDER_KEY = "wayfarer.mobile.server-market.pending.v1";
 
 const commandId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-const commodityIds = new Set(COMMODITIES.map(({ id }) => id));
+const commodityIds = new Set<unknown>(COMMODITIES.map(({ id }) => id));
+const tradeSides = new Set<unknown>(["buy", "sell"]);
+const upgrades = new Set<unknown>(["cargo", "hull"]);
+const contactChoices = new Set<unknown>(["evade", "stop", "surrender", "fight"]);
 type PendingOrder = Order | { kind: "unreadable" };
 
 function decodePendingOrder(raw: string): { order?: Order; id?: string; version?: number } {
@@ -54,11 +52,11 @@ function decodePendingOrder(raw: string): { order?: Order; id?: string; version?
   const valid = kind === "reset" ? keys === 3
     : validPort && (
       (kind === "arrive" && keys === 4)
-      || (kind === "trade" && keys === 8 && (side === "buy" || side === "sell")
-        && typeof commodityId === "string" && commodityIds.has(commodityId)
+      || (kind === "trade" && keys === 8 && tradeSides.has(side)
+        && commodityIds.has(commodityId)
         && positiveInt(quantity) && quantity <= 10_000 && positiveInt(unitPrice))
-      || (kind === "upgrade" && keys === 5 && (upgrade === "cargo" || upgrade === "hull"))
-      || (kind === "contact" && keys === 5 && (choice === "evade" || choice === "stop" || choice === "surrender" || choice === "fight"))
+      || (kind === "upgrade" && keys === 5 && upgrades.has(upgrade))
+      || (kind === "contact" && keys === 5 && contactChoices.has(choice))
     );
   return valid ? { order: order as Order, id, version } : { id, version };
 }
@@ -73,7 +71,13 @@ class MarketError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 
-async function request(token: string, order?: Order, id?: string): Promise<Snapshot & { applied?: boolean }> {
+function isClientError(error: unknown): error is MarketError {
+  return error instanceof MarketError && error.status < 500;
+}
+
+type ReceiptQuery = { id?: string; version?: number };
+
+async function request(token: string, order?: Order, receipt?: ReceiptQuery) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12_000);
   try {
@@ -82,21 +86,25 @@ async function request(token: string, order?: Order, id?: string): Promise<Snaps
       headers: {
         Authorization: "Bearer " + token,
         ...(order ? { "Content-Type": "application/json" } : {}),
-        ...(id ? { "X-Wayfarer-Command": id } : {}),
+        ...(receipt?.id ? { "X-Wayfarer-Command": receipt.id } : {}),
       },
       body: order ? JSON.stringify(order) : undefined,
       signal: controller.signal,
     });
     const data = await response.json();
     if (!response.ok) throw new MarketError(data.error ?? "Trade service unavailable", response.status);
-    if (!Number.isSafeInteger(data.version) || !data.player || !Array.isArray(data.markets)) {
+    const snapshot = readLiveSnapshot(data);
+    if (order && snapshot?.applied === false) throw new Error("Trade service unavailable");
+    // Every committed command increments the version, including a reset.
+    const submitted = order?.version ?? (snapshot?.applied ? receipt?.version : undefined);
+    if (!snapshot || snapshot.version <= (submitted ?? -1)) {
       throw new Error("Trade service unavailable");
     }
-    return data;
+    return snapshot;
   } finally { clearTimeout(timeout); }
 }
 
-export function useServerMarket(active: boolean) {
+export function useServerMarket(active: boolean, finishLiveReset: () => Promise<void>) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [status, setStatus] = useState("");
   const [pending, setPending] = useState<PendingOrder>();
@@ -139,7 +147,7 @@ export function useServerMarket(active: boolean) {
       if (encoded !== null && !saved) {
         setPending({ kind: "unreadable" });
         if (decoded?.id) {
-          const fresh = await request(token, undefined, decoded.id);
+          const fresh = await request(token, undefined, decoded);
           publish(fresh);
           if (fresh.applied !== true && !definitivelyUnapplied(fresh, decoded.version)) {
             setStatus("Unreadable order. Its result is unknown. Reconnect to check again.");
@@ -153,62 +161,76 @@ export function useServerMarket(active: boolean) {
         // Recovery must not submit a queued or newly requested action.
         return false;
       }
-      let current = latest.current;
-      if (!current || saved || !command) {
-        const fresh = await request(token, undefined, saved?.id);
-        publish(fresh);
-        current = fresh;
-        if (saved && (fresh.applied || fresh.version > saved.version)) {
-          await AsyncStorage.removeItem(LIVE_PENDING_ORDER_KEY);
-          saved = undefined;
-        }
-        setPending(saved);
+      const retryingReset = saved?.kind === "reset" && command?.kind === "reset";
+      let current = command && !saved ? latest.current : undefined;
+      if (!current) {
+        current = await request(token, undefined, saved);
+        publish(current);
       }
+      if (saved && await settle(saved, current)) {
+        saved = undefined;
+        if (current.applied && (!command || retryingReset)) return true;
+      }
+      setPending(saved);
 
-      if (saved && !command && (saved.kind === "reset" || ("portId" in saved && saved.portId === retryAt))) {
-        if (!enabled.current || (permitted && !permitted())) return false;
-        return await submit(saved);
-      } else if (saved) {
+      if (saved) {
+        if ((retryingReset || !command) && (saved.kind === "reset" || saved.portId === retryAt)) {
+          return await submit(saved, saved.kind === "reset" ? undefined : permitted);
+        }
         setStatus("An order is pending. Reconnect and retry it from the same port.");
-      } else if (command) {
-        if (!enabled.current || (permitted && !permitted())) return false;
+      } else if (command && canSubmit(permitted)) {
         const order: Order = { ...command, version: current.version, id: Crypto.randomUUID() };
         await AsyncStorage.setItem(LIVE_PENDING_ORDER_KEY, JSON.stringify(order));
         setPending(order);
-        if (!enabled.current || (permitted && !permitted())) return false;
-        return await submit(order);
+        return await submit(order, permitted);
       }
-
       return false;
 
-      async function submit(order: Order) {
-        try {
-          publish(await request(token!, order));
+      function canSubmit(check = () => true) {
+        return enabled.current && check();
+      }
+
+      async function settle(order: Order, fresh: Snapshot, rejected = false) {
+        const advanced = fresh.version > order.version;
+        if (fresh.applied && order.kind === "reset") await finishLiveReset();
+        if (!fresh.applied && order.kind === "reset" && advanced && !definitivelyUnapplied(fresh, order.version)) {
+          setPending(order);
+          throw new MarketError("Reset result is unknown. Reconnect to check again.", 409);
+        }
+        const resolved = fresh.applied || advanced || rejected;
+        if (resolved) {
           await AsyncStorage.removeItem(LIVE_PENDING_ORDER_KEY);
           setPending(undefined);
-          return true;
-        } catch (error) {
-          if (error instanceof MarketError && error.status < 500) {
-            const fresh = await request(token!, undefined, order.id);
-            publish(fresh);
-            if (fresh.applied || fresh.version > order.version || error.status === 400 || error.status === 422) {
-              await AsyncStorage.removeItem(LIVE_PENDING_ORDER_KEY);
-              setPending(undefined);
-            }
-            if (fresh.applied) return true;
-          }
-          throw error;
         }
+        return resolved;
+      }
+
+      async function submit(order: Order, check?: () => boolean) {
+        if (!canSubmit(check)) return false;
+        let fresh: Snapshot;
+        let rejection: MarketError | undefined;
+        try {
+          fresh = await request(token!, order);
+        } catch (error) {
+          if (!isClientError(error)) throw error;
+          rejection = error;
+          fresh = await request(token!, undefined, order);
+        }
+        publish(fresh);
+        const applied = rejection ? fresh.applied : true;
+        await settle(order, { ...fresh, applied }, rejection?.status === 400 || rejection?.status === 422);
+        if (!applied) throw rejection;
+        return true;
       }
     } catch (error) {
-      setStatus(error instanceof MarketError && error.status < 500
+      setStatus(isClientError(error)
         ? error.message : "Connect to the trade server to use Live markets.");
       return false;
     } finally {
       running.current = false;
       setBusy(false);
     }
-  }, []);
+  }, [finishLiveReset]);
 
   useEffect(() => {
     if (active) void perform();

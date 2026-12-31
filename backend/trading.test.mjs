@@ -112,4 +112,9 @@ test("Live HTTP endpoints keep quotes, trades, idempotency and campaign data aut
   assert.deepEqual((await live(reset)).body, cleared);
   assert.equal((await live(null, { command: sell.id })).body.applied, false);
   assert.equal((await live(sell)).status, 409);
+  const laterReset = { kind: "reset", version: cleared.version, id: randomUUID() };
+  assert.equal((await live(laterReset)).status, 200);
+  const forgotten = await live(null, { command: reset.id });
+  assert.equal(forgotten.body.version, reset.version + 2);
+  assert.equal(forgotten.body.applied, false);
 });

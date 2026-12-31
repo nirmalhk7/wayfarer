@@ -164,6 +164,8 @@ def main(previous, candidate, evidence):
     locate("Android location is off")
     capture(evidence, "05-location-off")
 
+    # The motion prompt otherwise covers the app when GPS starts. Permission alone must not unlock trade.
+    shell("pm", "grant", PACKAGE, "android.permission.ACTIVITY_RECOGNITION")
     shell("cmd", "location", "set-location-enabled", "true")
     # The emulator's GPS hardware feed uses public synthetic coordinates, not a saved player location.
     assert b"OK" in adb("emu", "geo", "fix", "-122.2711", "37.5585")

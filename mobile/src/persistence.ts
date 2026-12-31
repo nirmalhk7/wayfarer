@@ -95,16 +95,8 @@ function readMarketQuote(value: unknown): MarketQuote | null {
 
 function readMarket(value: unknown): MarketQuote[] | null {
   if (!Array.isArray(value) || value.length !== COMMODITIES.length) return null;
-  const quotes: MarketQuote[] = [];
-  const seen = new Set<string>();
-  for (const candidate of value) {
-    const quote = readMarketQuote(candidate);
-    if (!quote || seen.has(quote.commodityId)) return null;
-    seen.add(quote.commodityId);
-    quotes.push(quote);
-  }
-  if (COMMODITIES.some((commodity) => !seen.has(commodity.id))) return null;
-  return quotes;
+  // The reader rejects unknown IDs. Unique IDs fill the catalog at this size.
+  return readUnique(value, readMarketQuote, (quote) => quote.commodityId)?.items ?? null;
 }
 
 function readPort(value: unknown): Starport | null {
@@ -136,9 +128,7 @@ function readPlayer(value: unknown): PlayerState | null {
   const { credits, cargoCapacity, hull, maxHull } = value;
   if (
     !isNonNegativeInteger(credits)
-    || !isPositiveInteger(cargoCapacity)
-    || cargoCapacity < 8
-    || (cargoCapacity - 8) % 4 !== 0
+    || !validUpgradeCapacity(cargoCapacity)
     || !isPositiveInteger(hull)
     || !isPositiveInteger(maxHull)
     || maxHull < 3
@@ -196,43 +186,20 @@ function readDelivery(value: unknown, player: PlayerState): DeliveryState | null
 }
 
 function readPortIds(value: unknown, knownPortIds: ReadonlySet<string>): string[] | null {
-  if (!Array.isArray(value)) return null;
-  const ids: string[] = [];
-  const seen = new Set<string>();
-  for (const candidate of value) {
-    if (typeof candidate !== "string" || !knownPortIds.has(candidate) || seen.has(candidate)) return null;
-    seen.add(candidate);
-    ids.push(candidate);
-  }
-  return ids;
+  const parsed = readUnique(value, (id) => typeof id === "string" && knownPortIds.has(id) ? id : null, (id) => id);
+  return parsed?.items ?? null;
 }
 
 function readDockingProofIds(value: unknown, knownPortIds: ReadonlySet<string>): string[] | null {
   if (!Array.isArray(value) || value.length > MAX_DOCKING_PROOF_HISTORY) return null;
-  const ids: string[] = [];
-  const seen = new Set<string>();
-  for (const candidate of value) {
-    let validPort = false;
-    if (isNonEmptyString(candidate) && candidate.length <= MAX_DOCKING_PROOF_ID_LENGTH) {
-      for (const portId of knownPortIds) {
-        if (isDockingProofId(candidate, portId)) {
-          validPort = true;
-          break;
-        }
-      }
+  const parsed = readUnique(value, (id) => {
+    if (!isNonEmptyString(id) || id.length > MAX_DOCKING_PROOF_ID_LENGTH) return null;
+    for (const portId of knownPortIds) {
+      if (isDockingProofId(id, portId)) return id;
     }
-    if (
-      !isNonEmptyString(candidate)
-      || candidate.length > MAX_DOCKING_PROOF_ID_LENGTH
-      || seen.has(candidate)
-      || !validPort
-    ) {
-      return null;
-    }
-    seen.add(candidate);
-    ids.push(candidate);
-  }
-  return ids;
+    return null;
+  }, (id) => id);
+  return parsed?.items ?? null;
 }
 
 function readEncounter(value: unknown, knownPortIds: ReadonlySet<string>): Encounter | null | undefined {
@@ -251,19 +218,48 @@ function readEncounter(value: unknown, knownPortIds: ReadonlySet<string>): Encou
   return { type, severity, portId };
 }
 
+function readUnique<T>(values: unknown, read: (value: unknown) => T | null, key: (value: T) => string) {
+  if (!Array.isArray(values)) return null;
+  const items: T[] = [];
+  const ids = new Set<string>();
+  for (const value of values) {
+    const item = read(value);
+    if (item === null) return null;
+    const id = key(item);
+    if (ids.has(id)) return null;
+    ids.add(id);
+    items.push(item);
+  }
+  return { items, ids };
+}
+
+function readLiveMarket(value: unknown) {
+  if (!isRecord(value) || typeof value.id !== "string" || !PORT_ID.test(value.id)) return null;
+  const market = readMarket(value.market);
+  return market ? { id: value.id, market } : null;
+}
+
+/** A Live response can authorize clearing a saved campaign. Validate it before publishing or settling it. */
+export function readLiveSnapshot(value: unknown) {
+  if (!isRecord(value) || !isNonNegativeInteger(value.version)) return null;
+  const { version, applied } = value;
+  if (applied !== undefined && typeof applied !== "boolean") return null;
+  const player = readPlayer(value.player);
+  const savedMarkets = readUnique(value.markets, readLiveMarket, (market) => market.id);
+  if (!player || !savedMarkets) return null;
+  const { items: markets, ids } = savedMarkets;
+  const pendingLiveEncounter = readEncounter(value.pendingLiveEncounter, ids);
+  const lastTrade = readTradeReceipt(value.lastTrade, ids);
+  if (pendingLiveEncounter === undefined || (value.lastTrade !== null && !lastTrade)) return null;
+  return { version, applied, player, markets, pendingLiveEncounter, lastTrade };
+}
+
 function readGameState(value: unknown): GameState | null {
   if (!isRecord(value) || value.version !== 1 || !isNonEmptyString(value.seed)) return null;
   const origin = readCoordinates(value.origin);
-  if (!origin || !Array.isArray(value.ports)) return null;
-
-  const ports: Starport[] = [];
-  const portIds = new Set<string>();
-  for (const candidate of value.ports) {
-    const port = readPort(candidate);
-    if (!port || portIds.has(port.id)) return null;
-    portIds.add(port.id);
-    ports.push(port);
-  }
+  const savedPorts = readUnique(value.ports, readPort, (port) => port.id);
+  if (!origin || !savedPorts) return null;
+  const { items: ports, ids: portIds } = savedPorts;
 
   const { mapId } = value;
   const county = mapId === COUNTY_CAMPAIGN_ID;
@@ -333,7 +329,7 @@ function readGameState(value: unknown): GameState | null {
   const pending = value.pendingLiveEncounter === undefined
     ? undefined : readEncounter(value.pendingLiveEncounter, portIds);
   if (value.pendingLiveEncounter !== undefined
-    && (!county || !pending || pending.type === "distress" || !discoveredPortIds.includes(pending.portId))) return null;
+    && (!county || !pending || pending.type === "distress")) return null;
   const lastTrade = readTradeReceipt(value.lastTrade, portIds);
   if (value.lastTrade !== undefined && (!lastTrade || !revealedMarketIds.includes(lastTrade.portId))) return null;
   const delivery = readDelivery(value.delivery, player);
