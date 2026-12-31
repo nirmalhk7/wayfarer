@@ -33,11 +33,11 @@ export function createWalkingVisit() {
         || (latestActivity && time <= latestActivity.time)) return false;
       const prior = latestActivity;
       latestActivity = { kind, time };
-      if (kind === "vehicle") vehicleUntil = now + VEHICLE_PAUSE_MS;
+      if (kind === "vehicle") vehicleUntil = performance.now() + VEHICLE_PAUSE_MS;
       if (kind !== "walking") firstWalking = undefined;
       // A stop ends the walking stretch even if no GPS fix arrives during it.
       if (kind === "stationary") anchor = undefined;
-      if (!prior || time - prior.time >= ACTIVITY_WINDOW_MS || kind === "vehicle" || kind === "unknown") {
+      if (!prior || now - prior.time >= ACTIVITY_WINDOW_MS || kind === "vehicle" || kind === "unknown") {
         clear();
         return true;
       }
@@ -46,21 +46,21 @@ export function createWalkingVisit() {
     observe(id: string | undefined, fix: Fix, now: number) {
       const { speed, accuracy, timestamp } = fix;
       const elapsed = previous ? timestamp - previous.timestamp : 0;
-      const fastDisplacement = previous && elapsed > 0 && elapsed < FIX_WINDOW_MS
+      const fastDisplacement = previous && elapsed > 0 && now - previous.timestamp < FIX_WINDOW_MS
         && distanceMeters(previous, fix) - previous.accuracy - accuracy > MAX_WALK_SPEED * elapsed / 1000;
       if (fastDisplacement || (speed !== null && Number.isFinite(speed) && speed > MAX_WALK_SPEED)) {
-        vehicleUntil = now + VEHICLE_PAUSE_MS;
+        vehicleUntil = performance.now() + VEHICLE_PAUSE_MS;
       }
       const activity = latestActivity;
       if (!id || speed === null || !Number.isFinite(speed) || speed < 0 || speed > MAX_WALK_SPEED
-        || accuracy > 25 || now - timestamp >= FIX_WINDOW_MS || now < vehicleUntil
+        || accuracy > 25 || now - timestamp >= FIX_WINDOW_MS || performance.now() < vehicleUntil
         || !activity || now - activity.time >= ACTIVITY_WINDOW_MS
         || (activity.kind !== "walking" && activity.kind !== "stationary")) {
         clear();
         return 0;
       }
 
-      if (county !== id || !previous || elapsed >= FIX_WINDOW_MS) {
+      if (county !== id || !previous || now - previous.timestamp >= FIX_WINDOW_MS) {
         clear();
         county = id;
       }
