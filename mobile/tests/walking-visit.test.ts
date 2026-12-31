@@ -69,3 +69,32 @@ test("a clock rollback cannot let delayed GPS revive expired walking evidence", 
   elapsed = 31_000;
   assert.equal(observe(3, start + 26_000, "stationary"), 0);
 });
+
+for (const delayedLatitude of [0.0004, 0.00014]) {
+  const rapidMovement = delayedLatitude === 0.0004;
+  test(`a delayed ${rapidMovement ? "rapid" : "walking"} fix preserves the expected cooldown`, (t) => {
+    let elapsed = 0;
+    t.mock.method(performance, "now", () => elapsed);
+    const walking = createWalkingVisit();
+    const start = 1_000_000;
+    function observe(latitude: number, received: number, recorded = received) {
+      elapsed = received;
+      walking.activity("walking", start + received, start + received);
+      return walking.observe("fictional-port", {
+        latitude, longitude: 0, timestamp: start + recorded, accuracy: 1, speed: 1.5,
+      }, start + received);
+    }
+
+    assert.equal(observe(0, 0), 0);
+    assert.equal(observe(delayedLatitude, 11_000, 8_000), 0);
+    assert.equal(observe(delayedLatitude + 0.00007, 16_000), 0);
+    assert.equal(observe(delayedLatitude + 0.00014, 21_000), 0);
+    assert.equal(observe(delayedLatitude + 0.00021, 26_000), rapidMovement ? 0 : start + 36_000);
+
+    // The vehicle cooldown ends 30 seconds after the delayed fix was received.
+    assert.equal(observe(delayedLatitude, 41_000), 0);
+    assert.equal(observe(delayedLatitude + 0.00007, 46_000), 0);
+    assert.equal(observe(delayedLatitude + 0.00014, 51_000), 0);
+    assert.equal(observe(delayedLatitude + 0.00021, 56_000), start + 66_000);
+  });
+}

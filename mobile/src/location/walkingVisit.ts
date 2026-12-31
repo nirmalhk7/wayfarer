@@ -60,7 +60,8 @@ export function createWalkingVisit() {
         previousTimestamp + FIX_WINDOW_MS - now,
         previousFixDeadline - elapsedNow,
       );
-      const fastDisplacement = previous && elapsed > 0 && previousFixRemaining > 0
+      // Speed uses the interval between fixes. Walking continuity also needs timely delivery.
+      const fastDisplacement = previous && elapsed > 0 && elapsed < FIX_WINDOW_MS
         && distanceMeters(previous, fix) - previous.accuracy - accuracy > MAX_WALK_SPEED * elapsed / 1000;
       if (fastDisplacement || (speed !== null && Number.isFinite(speed) && speed > MAX_WALK_SPEED)) {
         vehicleUntil = elapsedNow + VEHICLE_PAUSE_MS;
