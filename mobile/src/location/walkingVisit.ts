@@ -8,13 +8,19 @@ const MAX_WALK_SPEED = 2.5;
 
 type Fix = Coordinates & { timestamp: number; accuracy: number; speed: number | null };
 type Activity = "walking" | "vehicle" | "stationary" | "unknown";
+type MotionReport = { kind: Activity; time: number; elapsedDeadline: number };
+
+function motionRemaining(report: MotionReport, now: number, elapsedNow: number) {
+  return Math.min(report.time + ACTIVITY_WINDOW_MS - now, report.elapsedDeadline - elapsedNow);
+}
 
 export function createWalkingVisit() {
   let county: string | undefined;
   let anchor: Fix | undefined;
   let previous: Fix | undefined;
+  let previousFixDeadline = 0;
   let vehicleUntil = 0;
-  let latestActivity: { kind: Activity; time: number } | undefined;
+  let latestActivity: MotionReport | undefined;
   let firstWalking: number | undefined;
   let marketUntil = 0;
 
@@ -32,12 +38,13 @@ export function createWalkingVisit() {
       if (!Number.isFinite(time) || time > now || now - time >= ACTIVITY_WINDOW_MS
         || (latestActivity && time <= latestActivity.time)) return false;
       const prior = latestActivity;
-      latestActivity = { kind, time };
-      if (kind === "vehicle") vehicleUntil = performance.now() + VEHICLE_PAUSE_MS;
+      const elapsedNow = performance.now();
+      latestActivity = { kind, time, elapsedDeadline: elapsedNow + ACTIVITY_WINDOW_MS - (now - time) };
+      if (kind === "vehicle") vehicleUntil = elapsedNow + VEHICLE_PAUSE_MS;
       if (kind !== "walking") firstWalking = undefined;
       // A stop ends the walking stretch even if no GPS fix arrives during it.
       if (kind === "stationary") anchor = undefined;
-      if (!prior || now - prior.time >= ACTIVITY_WINDOW_MS || kind === "vehicle" || kind === "unknown") {
+      if (!prior || motionRemaining(prior, now, elapsedNow) <= 0 || kind === "vehicle" || kind === "unknown") {
         clear();
         return true;
       }
@@ -45,22 +52,29 @@ export function createWalkingVisit() {
     },
     observe(id: string | undefined, fix: Fix, now: number) {
       const { speed, accuracy, timestamp } = fix;
-      const elapsed = previous ? timestamp - previous.timestamp : 0;
-      const fastDisplacement = previous && elapsed > 0 && now - previous.timestamp < FIX_WINDOW_MS
+      const elapsedNow = performance.now();
+      const previousTimestamp = previous ? previous.timestamp : -Infinity;
+      const elapsed = timestamp - previousTimestamp;
+      // Provider timestamps use wall time. Elapsed time keeps a clock rollback from extending a fix.
+      const previousFixRemaining = Math.min(
+        previousTimestamp + FIX_WINDOW_MS - now,
+        previousFixDeadline - elapsedNow,
+      );
+      const fastDisplacement = previous && elapsed > 0 && previousFixRemaining > 0
         && distanceMeters(previous, fix) - previous.accuracy - accuracy > MAX_WALK_SPEED * elapsed / 1000;
       if (fastDisplacement || (speed !== null && Number.isFinite(speed) && speed > MAX_WALK_SPEED)) {
-        vehicleUntil = performance.now() + VEHICLE_PAUSE_MS;
+        vehicleUntil = elapsedNow + VEHICLE_PAUSE_MS;
       }
       const activity = latestActivity;
       if (!id || speed === null || !Number.isFinite(speed) || speed < 0 || speed > MAX_WALK_SPEED
-        || accuracy > 25 || now - timestamp >= FIX_WINDOW_MS || performance.now() < vehicleUntil
-        || !activity || now - activity.time >= ACTIVITY_WINDOW_MS
+        || accuracy > 25 || now - timestamp >= FIX_WINDOW_MS || elapsedNow < vehicleUntil
+        || !activity || motionRemaining(activity, now, elapsedNow) <= 0
         || (activity.kind !== "walking" && activity.kind !== "stationary")) {
         clear();
         return 0;
       }
 
-      if (county !== id || !previous || now - previous.timestamp >= FIX_WINDOW_MS) {
+      if (county !== id || !previous || previousFixRemaining <= 0) {
         clear();
         county = id;
       }
@@ -78,7 +92,8 @@ export function createWalkingVisit() {
         }
       }
       previous = fix;
-      return Math.min(marketUntil, timestamp + FIX_WINDOW_MS, activity.time + ACTIVITY_WINDOW_MS);
+      previousFixDeadline = elapsedNow + FIX_WINDOW_MS - (now - timestamp);
+      return Math.min(marketUntil, timestamp + FIX_WINDOW_MS, now + motionRemaining(activity, now, elapsedNow));
     },
 
     suspend() {
