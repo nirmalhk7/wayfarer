@@ -90,6 +90,11 @@ function mockLiveMarketOrigin() {
   process.env.EXPO_PUBLIC_WAYFARER_TRADE_URL = "https://wayfarer.example.test";
 }
 
+function mockNavigationTime(read: () => number) {
+  jest.spyOn(Date, "now").mockImplementation(read);
+  jest.spyOn(performance, "now").mockImplementation(read);
+}
+
 function syntheticMotion(kind: string): Location.MotionActivityObject["activities"] {
   const kinds = ["automotive", "cycling", "running", "walking", "stationary", "unknown"];
   return Object.fromEntries(kinds.map((name) => [
@@ -943,7 +948,7 @@ test.each(["commits", "fails"] as const)("production Live waits for storage befo
   await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, encodeGameState(before));
   const network = jest.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline test"));
   let now = 3_000_000;
-  jest.spyOn(Date, "now").mockImplementation(() => now);
+  mockNavigationTime(() => now);
   const fix = (point: typeof foster): Location.LocationObject => ({
     coords: { ...point, accuracy: 5, altitude: null, altitudeAccuracy: null, speed: 1.5, heading: null }, timestamp: now,
   });
@@ -1042,7 +1047,7 @@ test("production Live acknowledges a ship upgrade only after it is saved", async
   await AsyncStorage.setItem(COUNTY_LIVE_STORAGE_KEY, encodeGameState(before));
   const network = jest.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline test"));
   let now = 5_000_000;
-  jest.spyOn(Date, "now").mockImplementation(() => now);
+  mockNavigationTime(() => now);
   const fix = (step: number): Location.LocationObject => ({
     coords: { latitude: 37.5585 + step * 0.000068, longitude: -122.2711, accuracy: 5,
       altitude: null, altitudeAccuracy: null, speed: 1.5, heading: null }, timestamp: now,
@@ -1101,9 +1106,8 @@ test("Live reports drive-throughs, credits walking only and restores visits offl
   const border = { latitude: 37.708333, longitude: -122.45 };
   const grant = { status: Location.PermissionStatus.GRANTED, granted: true, canAskAgain: true, expires: "never" } as const;
   const network = jest.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline test"));
-  const time = jest.spyOn(Date, "now");
   let now = 2_000_000;
-  time.mockImplementation(() => now);
+  mockNavigationTime(() => now);
   const fix = (point: typeof foster, timestamp = now, speed = 0): Location.LocationObject => ({
     coords: { ...point, accuracy: 5, altitude: null, altitudeAccuracy: null, speed, heading: null }, timestamp,
   });
@@ -1172,11 +1176,11 @@ test("Live reports drive-throughs, credits walking only and restores visits offl
   expect(screen.queryByRole("button", { name: "Enter station market" })).toBeNull();
   now += 1_000;
   await activity("stationary" as Location.MotionActivityType);
-  now += 1_000;
+  const resumedAt = now + 1_000;
   for (let segment = 0; segment <= 3; segment++) {
+    now = resumedAt + segment * 5_000;
     await activity("walking" as Location.MotionActivityType);
     await move(stopped, undefined, 0);
-    if (segment < 3) now += 5_000;
   }
   expect(screen.queryByRole("button", { name: "Enter station market" })).toBeNull();
   expect(await campaign("live")).toBeNull();
@@ -1220,12 +1224,25 @@ test("Live reports drive-throughs, credits walking only and restores visits offl
   await move(sanFrancisco, undefined, 22);
   await screen.findByText("Arrived in San Francisco");
   expect(screen.getByText("Market encrypted")).toBeTruthy();
-  for (const speed of [0, 1.2, 0, 3.5, 0]) {
+  const afterDriving = [[0, "stationary"], [1.2, "automotive"], [0, "stationary"],
+    [3.5, "automotive"], [0, "stationary"]] as const;
+  for (const [speed, kind] of afterDriving) {
     now += 5_000;
-    await activity((speed > 0 ? "automotive" : "stationary") as Location.MotionActivityType);
+    await activity(kind as Location.MotionActivityType);
     await move(sanFrancisco, undefined, speed);
     expect(await campaign("live")).toEqual(first);
   }
+  // A provider retry cannot erase the cooldown from the last vehicle signal.
+  const beforeRetry = await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY);
+  await tab("Bridge");
+  allow(sanFrancisco);
+  await press("Retry Live navigation");
+  await screen.findByText("Arrived in San Francisco");
+  now += 1_000;
+  await walk(sanFrancisco);
+  expect(screen.queryByRole("button", { name: "Enter station market" })).toBeNull();
+  expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(beforeRetry);
+  await tab("Station");
   now += 31_000;
   await walk(sanFrancisco);
   expect(screen.getByRole("button", { name: /^Buy Ion Fuel/ })).toBeTruthy();
@@ -1236,6 +1253,13 @@ test("Live reports drive-throughs, credits walking only and restores visits offl
   expect(screen.getByLabelText(/^San Mateo, .* true$/)).toBeTruthy();
   expectPlainPortLanguage();
   await tab("Station");
+
+  const afterWalk = await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY);
+  now += 11_000;
+  await activity("stationary" as Location.MotionActivityType);
+  await move({ ...sanFrancisco, latitude: sanFrancisco.latitude + 4 * 0.000068 }, now - 5_000);
+  expect(screen.getByText("Market encrypted")).toBeTruthy();
+  expect(await AsyncStorage.getItem(COUNTY_LIVE_STORAGE_KEY)).toBe(afterWalk);
   for (let i = 0; i < 25; i++) {
     now += 5_000;
     await move({ ...sanFrancisco, latitude: sanFrancisco.latitude + 4 * 0.000068 });
@@ -1252,7 +1276,7 @@ test("Live reports drive-throughs, credits walking only and restores visits offl
   expect(downloaded.paths.every((path) => /^(?:(?:index|counties)\.json|tiles\/-?\d+_-?\d+\.json)$/.test(path))).toBe(true);
 
   await mounted.unmount();
-  expect(remove).toHaveBeenCalledTimes(1);
+  expect(remove).toHaveBeenCalledTimes(2);
   downloaded.restart();
   downloaded.offline(true);
   try {
@@ -1296,7 +1320,7 @@ test.each(contacts.flatMap((contact) => (["Evade", "Stop", "Surrender", "Fight"]
   downloaded.restart();
   downloaded.offline(false);
   let now = 2_000_000;
-  jest.spyOn(Date, "now").mockImplementation(() => now);
+  mockNavigationTime(() => now);
   const gps = (point: { latitude: number; longitude: number } = fixture.point, speed = 0): Location.LocationObject => ({
     coords: { ...point, accuracy: 5, speed, altitude: null, altitudeAccuracy: null, heading: null },
     timestamp: now,
@@ -1494,7 +1518,7 @@ if (releasePhase) test("Live order survives application process death", async ()
   });
 
   let now = 8_000_000;
-  jest.spyOn(Date, "now").mockImplementation(() => now);
+  mockNavigationTime(() => now);
   let listener!: Location.LocationCallback;
   const fix = (step = 0) => ({
     timestamp: now,
@@ -1620,9 +1644,8 @@ if (releasePhase) test("Live order survives application process death", async ()
 
 test.each(["before commit", "after commit", "then damaged locally"] as const)("the registered Live app handles a buy interrupted %s", async (interrupted) => {
   mockLiveMarketOrigin();
-  const time = jest.spyOn(Date, "now");
   let now = 8_000_000;
-  time.mockImplementation(() => now);
+  mockNavigationTime(() => now);
   const buyRequests: string[] = [];
   const receiptLookups: string[] = [];
   const appliedIds = new Set<string>();

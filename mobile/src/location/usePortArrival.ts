@@ -24,6 +24,7 @@ const status = {
 export function usePortArrival(enabled: boolean, attempt: number) {
   const [presence, setPresence] = useState(paused);
   const current = useRef(paused);
+  const [walking] = useState(createWalkingVisit);
   const [motion, setMotion] = useState("Walking detection is off");
 
   useEffect(() => {
@@ -39,7 +40,6 @@ export function usePortArrival(enabled: boolean, attempt: number) {
     let promptForMotion = true;
     let lastTimestamp = -Infinity;
     let observations = 0;
-    const walking = createWalkingVisit();
     let motionWatcher: Location.LocationSubscription | undefined;
     let visitExpiry: ReturnType<typeof setTimeout> | undefined;
     let watcher: Location.LocationSubscription | undefined;
@@ -205,10 +205,11 @@ export function usePortArrival(enabled: boolean, attempt: number) {
       motionWatcher?.remove();
       clearTimeout(expiry);
       clearTimeout(visitExpiry);
+      walking.suspend();
       current.current = paused;
       appState.remove();
     };
-  }, [enabled, attempt]);
+  }, [enabled, attempt, walking]);
 
   const fresh = enabled && Date.now() < presence.validUntil;
   return {
@@ -217,6 +218,9 @@ export function usePortArrival(enabled: boolean, attempt: number) {
     compassTile: fresh ? presence.tile : undefined,
     motion,
     eligible: fresh && Date.now() < (presence.visitUntil ?? 0),
-    eligiblePortId: () => enabled && Date.now() < (current.current.visitUntil ?? 0) ? current.current.port?.id : undefined,
+    eligiblePortId: () => {
+      const { validUntil, visitUntil, port } = current.current;
+      return enabled && Date.now() < Math.min(validUntil, visitUntil ?? 0) ? port?.id : undefined;
+    },
   };
 }
